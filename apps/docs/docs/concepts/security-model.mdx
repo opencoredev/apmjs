@@ -12,6 +12,8 @@ apm assumes three things go wrong: a publishing token leaks, an account is taken
 | A package is malicious | The score, the cooldown and the AI review flag it before install; yank and revoke pull it after. |
 | A config file or lockfile points elsewhere | `apm add` pins every scope to the registry it checked and verifies what was installed. |
 
+The score and the install verdict do not check CVEs or other known-vulnerability advisories. The verdict reads one advisory feed, for malware: a version the OpenSSF malicious-packages feed lists gets `do-not-install`, as does a version apm reviewers confirmed malicious. To list vulnerability advisories, run [`apm audit`](/reference/cli#apm-audit), which checks the packages in `node_modules`, or `npm audit` in a project with an npm lockfile.
+
 ## Accounts and scopes
 
 You sign in with GitHub. Your scope is your GitHub login, bound to GitHub's numeric account id, and permanent once claimed. A GitHub rename does not move or free it. See [Names and scopes](/guides/names).
