@@ -66,7 +66,7 @@ const GROUPS: readonly Group[] = [
       {
         label: "Install check",
         npm: "Installs, then reports advisories. Nothing blocks the install.",
-        apm: "With npm, pnpm and bun, `apm add` and `apm x` check the lockfile the manager computes, the whole tree, for revokes, scores, the cooldown and malware before anything installs. For malware they read versions apm reviewers confirmed and the OpenSSF malicious-packages feed, not CVEs or other vulnerability advisories: after `apm add`, `apm audit` lists those.",
+        apm: "With npm, pnpm and bun, `apm add <package>` and `apm x <package>` check the lockfile the manager computes, the whole tree, for revokes, scores, the cooldown and malware before anything installs. For malware they read versions apm reviewers confirmed and the OpenSSF malicious-packages feed, not CVEs or other vulnerability advisories. `apm audit` lists the advisories from npm and apm that match the installed versions.",
         link: { href: "https://docs.apmjs.dev/concepts/security-model#how-apm-add-installs-what-it-checked", text: "Exceptions (yarn, npm git dependencies)" },
       },
       { label: "Fresh releases", npm: "No cooldown by default.", apm: "24h cooldown: `apm add` warns about a version under a day old, `--strict` refuses it, and `/~safe/` leaves it out for any client, with a score floor of 40." },
