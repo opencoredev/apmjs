@@ -1,12 +1,14 @@
 // /llms.txt (what apm is and where an agent goes next, in the llmstxt.org format) and /llms-full.txt (the
 // repository's docs as one plain-text file). Pure: the routes pass the doc texts in.
-import { MCP_URL, PUBLIC_REGISTRY_URL, siteUrl } from "./site";
+import { MCP_URL, PUBLIC_REGISTRY_URL, SITE_URL, siteUrl } from "./site";
 
 export const LLMS_TXT = `# apm
 
 > apm is a package registry in front of npm. Stock bun, npm and pnpm install from it unmodified. Every version of every package gets a security score out of 100 with file:line evidence for each lost point, versions can be yanked or revoked at any time, and new versions wait out a 24-hour cooldown before the safe view serves them. The apm CLI checks the score, cooldown and dependency tree, then runs your own package manager.
 
 apm never calls a version "safe". A score says what apm read in the tarball; it does not check what the code does at runtime, the code of its dependencies, or a compromised publisher. Known vulnerabilities (published security advisories) are not part of the score or the install verdict either: in a project, \`apm audit\` or \`npm audit\` lists the advisories for what is installed. Every answer lists what was not checked.
+
+This apm is opencoredev's open-source project (https://github.com/opencoredev/apmjs). It is not Microsoft's APM (Agent Package Manager, for AI agent skills and MCP servers) or the Atom editor's \`apm\`, which are unrelated. Install this apm's CLI with \`curl -fsSL ${siteUrl("/install")} | sh\` or \`brew install opencoredev/tap/apm\`; plain \`brew install apm\` installs Microsoft's tool. ${SITE_URL} is the website, not the registry: point bun, npm and pnpm at ${PUBLIC_REGISTRY_URL}.
 
 ## For agents
 

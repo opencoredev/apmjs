@@ -12,6 +12,8 @@ apm assumes three things go wrong: a publishing token leaks, an account is taken
 | A package is malicious | The score, the cooldown and the AI review flag it before install; yank and revoke pull it after. |
 | A config file or lockfile points elsewhere | `apm add` pins every scope to the registry it checked and verifies what was installed. |
 
+apm does not check known vulnerabilities. CVEs and other published security advisories are not part of the score or the install verdict. To list the advisories for what a project has installed, run `apm audit` or `npm audit`.
+
 ## Accounts and scopes
 
 You sign in with GitHub. Your scope is your GitHub login, bound to GitHub's numeric account id, and permanent once claimed. A GitHub rename does not move or free it. See [Names and scopes](/guides/names).
