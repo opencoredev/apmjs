@@ -317,6 +317,19 @@ describe("routes", () => {
       expect(html).not.toContain("This page could not be found");
     }
   });
+
+  test("a scanner's form POST naming a Server Action is a 400, not the not-found render that failed on 2026-11-30", async () => {
+    for (const path of ["/", "/docs"]) {
+      const res = await site().dispatchFetch(`http://apm.test${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "next-action": "x" },
+        body: "a=b&c=d&e=fgh",
+      });
+
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe("Invalid Server Action request.");
+    }
+  });
 });
 
 describe("pages under concurrent load in one isolate", () => {
