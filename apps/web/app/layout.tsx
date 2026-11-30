@@ -53,7 +53,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-6 text-sm text-muted-foreground sm:px-6">
             <span>
               <LogoMark className="mr-2 inline-block size-4 align-[-3px]" />
-              apm scores npm packages and checks them before your package manager installs them.
+              apm scores npm packages and checks them before your package manager installs them. It is not Microsoft’s Agent Package Manager or Atom’s apm.
             </span>
             <span className="flex flex-wrap gap-5">
               <Link href="/compare" className="hover:text-foreground">

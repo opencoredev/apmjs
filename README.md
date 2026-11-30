@@ -4,6 +4,8 @@
 
 A package registry that stock `bun`, `npm` and `pnpm` talk to unmodified, plus `apm`, a thin CLI that checks before your package manager installs, runs or publishes. apm never manages the runtime.
 
+apm (apmjs.dev) is not Microsoft's Agent Package Manager or Atom's apm.
+
 ## What it fixes
 
 | npm pain | apm |
