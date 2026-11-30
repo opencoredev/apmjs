@@ -94,10 +94,6 @@ export function packageMetadata(p: PackageMeta & { v?: string }): Metadata {
   };
 }
 
-/** Engines confuse apm with other tools of the same name; the JSON-LD says which apm this is. */
-export const SITE_DISAMBIGUATION =
-  "apm at apmjs.dev is opencoredev's open-source registry in front of npm with a security score for every package version. It is not Microsoft's APM (Agent Package Manager) or the Atom editor's apm.";
-
 /** The home page's WebSite JSON-LD, with the search box as a SearchAction. */
 export function websiteJsonLd() {
   return {
@@ -107,7 +103,6 @@ export function websiteJsonLd() {
     alternateName: "apmjs",
     url: `${SITE_URL}/`,
     description: SITE_DESCRIPTION,
-    disambiguatingDescription: SITE_DISAMBIGUATION,
     potentialAction: {
       "@type": "SearchAction",
       target: { "@type": "EntryPoint", urlTemplate: `${SITE_URL}/?q={search_term_string}` },
@@ -148,7 +143,6 @@ export function organizationJsonLd() {
     alternateName: "apmjs",
     url: `${SITE_URL}/`,
     logo: `${SITE_URL}/apple-icon.png`,
-    disambiguatingDescription: SITE_DISAMBIGUATION,
     sameAs: ["https://github.com/opencoredev/apmjs"],
   };
 }

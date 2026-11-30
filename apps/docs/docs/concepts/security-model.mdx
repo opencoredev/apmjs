@@ -12,7 +12,7 @@ apm assumes three things go wrong: a publishing token leaks, an account is taken
 | A package is malicious | The score, the cooldown and the AI review flag it before install; yank and revoke pull it after. |
 | A config file or lockfile points elsewhere | `apm add` pins every scope to the registry it checked and verifies what was installed. |
 
-apm does not check known vulnerabilities. CVEs and other published security advisories are not part of the score or the install verdict. To list the advisories for what a project has installed, run `apm audit` or `npm audit`.
+The score and the install verdict do not check CVEs or other known-vulnerability advisories. The one advisory feed the verdict reads is for malware: a version the OpenSSF malicious-packages feed lists, or one apm reviewers confirmed malicious, gets `do-not-install`. To list the vulnerability advisories for the packages in `node_modules`, run [`apm audit`](/reference/cli#apm-audit) or `npm audit`.
 
 ## Accounts and scopes
 
