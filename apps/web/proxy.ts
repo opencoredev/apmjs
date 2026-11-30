@@ -12,6 +12,9 @@
 //     Both checks are HEAD requests the registry answers without building the package answer or reading the
 //     file, and a package or file known to exist is answered from the edge cache (lib/package-status.ts).
 // And the apm CLI's downloads: /install and /cli/*, streamed from the CLI bucket (lib/cli-download.ts).
+// And a POST naming a Server Action (a Next-Action header) is answered 400 here: the site has none, and Next.js's own
+// answer for a form-encoded one is to render the not-found page from the page's prerendered shell, which fails and is
+// reported as an internal error (scanners sent `Next-Action: x` to / on 2026-11-30).
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
@@ -70,11 +73,25 @@ function cliBucket(): CliBucket | null {
   return bucket !== undefined && BucketBinding.safeParse(bucket).success ? bucket : null;
 }
 
+/** The answer to a request for a Server Action, which this site doesn't have: the 400 Next.js gives a malformed one. */
+function noServerAction(): Response {
+  return new Response("Invalid Server Action request.", {
+    status: 400,
+    headers: [
+      ["content-type", "text/plain; charset=utf-8"],
+      ["cache-control", "no-store"],
+      ...securityHeaders(process.env.NODE_ENV === "development").map((h): [string, string] => [h.key, h.value]),
+    ],
+  });
+}
+
 export async function proxy(request: NextRequest): Promise<Response> {
   const headers = forwardedHeaders(request);
   const { pathname } = request.nextUrl;
 
   if (isCliRoute(pathname)) return cliDownload({ pathname, method: request.method, bucket: cliBucket() });
+
+  if (request.method === "POST" && request.headers.has("next-action")) return noServerAction();
 
   if (isRegistryPath(pathname)) {
     const dev = process.env.NODE_ENV === "development";
