@@ -43,12 +43,16 @@ describe("a POST naming a Server Action", () => {
 test("the site has no Server Actions, so nothing proxy.ts refuses could be one of ours", () => {
   const root = join(import.meta.dir, "..");
 
-  const sources = ["app", "components", "lib"].flatMap((dir) =>
-    readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })
-      .filter((f) => /\.(tsx?|jsx?)$/.test(f))
-      .map((f) => join(root, dir, f)),
+  const dirs = [root, ...["app", "components", "lib"].map((d) => join(root, d)), join(root, "../../packages/core/src")];
+
+  const sources = dirs.flatMap((dir) =>
+    readdirSync(dir, { recursive: dir !== root, encoding: "utf8" })
+      .filter((f) => /\.(tsx?|jsx?|mjs)$/.test(f))
+      .map((f) => join(dir, f))
+      .filter((f) => f !== import.meta.path),
   );
 
   expect(sources.length).toBeGreaterThan(50);
-  expect(sources.filter((f) => /^\s*["']use server["']/m.test(readFileSync(f, "utf8")))).toEqual([]);
+  // a directive anywhere: at the top of a module, or inline in a function body after code or a comment
+  expect(sources.filter((f) => /["']use server["']/.test(readFileSync(f, "utf8")))).toEqual([]);
 });
