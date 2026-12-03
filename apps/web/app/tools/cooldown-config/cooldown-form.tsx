@@ -77,10 +77,10 @@ export function CooldownForm({ initialDays }: { initialDays: number }) {
             placeholder="@your-org/ui, typescript"
             className="rounded-lg border bg-background px-3 py-2 font-mono text-[14px]"
           />
-          <p className="text-[13px] text-muted-foreground">Package names, separated by commas or spaces. Use it for your own packages.</p>
+          <p className="text-[13px] text-muted-foreground">Package names, separated by commas or spaces. Use it for your own packages. Old names with characters such as ! are not supported here: add those by hand.</p>
           {skipped.length > 0 && (
             <p className="text-[13px] text-warn" role="status">
-              Left out, not a package name: {skipped.join(", ")}
+              Left out, not a name this tool supports: {skipped.join(", ")}
             </p>
           )}
         </div>

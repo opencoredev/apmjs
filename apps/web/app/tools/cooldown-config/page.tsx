@@ -150,7 +150,7 @@ export default function CooldownConfig() {
         </h2>
         <div className="mt-8 flex flex-col gap-4 text-[17px] leading-7 text-pretty text-muted-foreground">
           <p>
-            apm is a registry in front of npm with a 24-hour cooldown by default. <Code text="`apm add` warns about a version under a day old, in the package or in its dependency tree, and `apm add --strict` refuses it. `--cooldown <duration>` sets a different window for one add, and `--no-cooldown` turns it off." /> The{" "}
+            apm is a registry in front of npm. <Code text="Its CLI has a 24-hour cooldown by default: `apm add` warns about a version under a day old, in the package or in its dependency tree, and `apm add --strict` refuses it. `--cooldown <duration>` sets a different window for one add, and `--no-cooldown` turns it off." /> The opt-in{" "}
             <a href="https://docs.apmjs.dev/guides/safe-view" className="text-foreground underline underline-offset-4">
               ~safe registry view
             </a>{" "}

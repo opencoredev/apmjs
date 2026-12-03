@@ -48,7 +48,7 @@ export const MANAGERS: readonly Manager[] = [
     since: "10.16",
     excludeKey: "minimumReleaseAgeExclude",
     source: { href: "https://pnpm.io/settings/dependency-resolution#minimumreleaseage", label: "pnpm settings" },
-    note: "pnpm 11 defaults to 1440 (one day) and pnpm 10 to 0 (off). In pnpm 11, setting it explicitly also turns on `minimumReleaseAgeStrict`.",
+    note: "pnpm 11 defaults to 1440 (one day) and pnpm 10 to 0 (off). Since pnpm 11.0.4, setting it explicitly also turns on `minimumReleaseAgeStrict` unless you set that yourself.",
   },
   {
     id: "yarn",
@@ -70,7 +70,7 @@ export const MANAGERS: readonly Manager[] = [
     since: "1.3",
     excludeKey: "minimumReleaseAgeExcludes",
     source: { href: "https://bun.com/docs/pm/cli/install", label: "Bun install docs" },
-    note: "Goes under `[install]`: if your bunfig.toml already has that table, add the two keys to it instead of a second one. Versions already in bun.lock stay as they are. A bare name exempts every version of that package; since Bun 1.4.4 an entry like `typescript@5.4.5` exempts only that version, and the value may also be a quoted string such as `\"3d\"` or `\"12 hours\"`.",
+    note: "Goes under `[install]`: if your bunfig.toml already has that table, add the two keys to it instead of a second one. Since Bun 1.4.4, versions already in bun.lock stay as they are. A bare name exempts every version of that package; since Bun 1.4.4 an entry like `typescript@5.4.5` exempts only that version, and the value may also be a quoted string such as `\"3d\"` or `\"12 hours\"`.",
   },
 ];
 
