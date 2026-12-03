@@ -17,7 +17,7 @@ const UNIT_WORD = { days: "days", minutes: "minutes", seconds: "seconds" } as co
 const FAQ = [
   {
     q: "Does npm have a minimum release age setting?",
-    a: "Yes. Since npm 11.10.0, `min-release-age=<days>` in .npmrc installs only versions published more than that many days ago. Since npm 11.17.0, `min-release-age-exclude[]=<name>` lets named packages skip it.",
+    a: "Yes. Since npm 11.10.0, `min-release-age=<days>` in .npmrc makes npm pick only versions published more than that many days ago when it resolves a version. A version already in package-lock.json still installs with `npm ci`. Since npm 11.17.0, `min-release-age-exclude[]=<name>` lets named packages skip it.",
   },
   {
     q: "What unit does each package manager use?",

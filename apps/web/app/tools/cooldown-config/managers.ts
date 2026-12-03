@@ -70,7 +70,7 @@ export const MANAGERS: readonly Manager[] = [
     since: "1.3",
     excludeKey: "minimumReleaseAgeExcludes",
     source: { href: "https://bun.com/docs/pm/cli/install", label: "Bun install docs" },
-    note: "Goes under `[install]`: if your bunfig.toml already has that table, add the two keys to it instead of a second one. Since Bun 1.4.4, versions already in bun.lock stay as they are. A bare name exempts every version of that package; since Bun 1.4.4 an entry like `typescript@5.4.5` exempts only that version, and the value may also be a quoted string such as `\"3d\"` or `\"12 hours\"`.",
+    note: "Goes under `[install]`: if your bunfig.toml already has that table, add the two keys to it instead of a second one. Versions already in bun.lock stay as they are (Bun 1.4.4 fixed a case where `bun ci` applied the cooldown to one). A bare name exempts every version of that package; since Bun 1.4.4 an entry like `typescript@5.4.5` exempts only that version, and the value may also be a quoted string such as `\"3d\"` or `\"12 hours\"`.",
   },
 ];
 
