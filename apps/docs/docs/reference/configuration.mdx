@@ -60,7 +60,7 @@ The registry Worker reads these settings (`packages/registry/src/worker.ts` pars
 | `APM_NPM_DOWNLOADS_URL` | The download-count API. Default `https://api.npmjs.org/downloads/point/last-week/`. |
 | `APM_REVIEW_LEASE_MS`, `APM_REVIEW_REQUESTS_PER_HOUR`, `APM_REVIEW_MAX_ATTEMPTS` | AI review tuning. |
 
-Fixed limits, not settings: a 24-hour cooldown, and a floor of 40 that `~safe` and strict mode refuse under and the default mode warns under; 24 hours for a staged upload to be approved; 5 staged uploads per package, 20 per account, 256 MB per account; 32 MB publish bodies; 1 MB `package.json` and readme.
+Fixed limits, not settings: a 24-hour cooldown, and a floor of 40 that `~safe` and strict mode refuse under and the default mode warns under; 24 hours for a staged upload to be approved; 5 staged uploads per package, 20 per account, 256 MB per account; 32 MB publish bodies; 1 MB `package.json` and readme. `apm add --cooldown <duration>` sets a different cooldown for one add (see the [CLI reference](/reference/cli)). To make your package manager itself wait, set its minimum release age: the [cooldown config generator](https://apmjs.dev/tools/cooldown-config) writes it for npm, pnpm, Yarn and Bun.
 
 ## Running a registry locally
 
