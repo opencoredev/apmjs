@@ -114,7 +114,7 @@ export class KeptSide implements Reserve {
   take(n: number): boolean {
     if (n <= 0) return true;
 
-    if (this.pool.unused < n) return false;
+    if (this.lease.poolRoom < n) return false;
 
     return this.lease.take(n);
   }
@@ -125,7 +125,7 @@ export class KeptSide implements Reserve {
 
   /** The room take() may have at most now. */
   get room(): number {
-    return this.pool.unused;
+    return this.lease.poolRoom;
   }
 
   /** `weight`, already taken, held until let go or dropped under pressure; `onDrop` forgets what it stood for. */

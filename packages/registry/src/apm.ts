@@ -4101,8 +4101,12 @@ const installAnswer = (name: string, upstream: UpstreamApi, edge: EdgeChecksApi 
     if (!lease.take(serving)) return pageRefused(name);
     const make = () => upstreamPackument({ base: baseUrl, src, abbreviated: true, view: null, at, confirmed, listed, devDependencies: null });
 
-    // the data center's copy is a second answer written after the response, charged as this one; skipped if it does not fit
-    if (lease.take(serving)) {
+    // the data center's copy is a second answer written after the response, charged as this one to background work, which
+    // may not take the install reserve (memory.ts); skipped if it does not fit
+    const copyLease = lease.pool.backgroundLease();
+
+    if (!copyLease.take(serving)) copyLease.release();
+    else {
       const letGo = lease.retain();
       let done = false;
 
@@ -4116,7 +4120,7 @@ const installAnswer = (name: string, upstream: UpstreamApi, edge: EdgeChecksApi 
         onDone: () => {
           if (done) return;
           done = true;
-          lease.give(serving);
+          copyLease.release();
           letGo();
         },
       });
