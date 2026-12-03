@@ -24,6 +24,7 @@ export const WEB_ROUTES = {
   "/reviews": "reviews",
   "/signin": "signin",
   "/terms": "terms",
+  "/tools/cooldown-config": "tools cooldown-config",
   "/_not-found": "not-found",
   "/_global-error": "global-error",
   "/api/build": "api build",
