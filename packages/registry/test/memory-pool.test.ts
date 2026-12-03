@@ -15,7 +15,8 @@ import { freshDatabase } from "../../../tests/acceptance/postgres.ts";
 import { Blobs } from "../src/blobs.ts";
 import { Store } from "../src/db.ts";
 import { STREAM_OVERHEAD_WEIGHT } from "../src/http.ts";
-import { BACKGROUND_DEADLINE_MS, CACHE_WEIGHT, MemoryPool, POOL_WEIGHT, REQUEST_WEIGHT, type Lease } from "../src/memory.ts";
+import { KeptSide } from "../src/kept-choices.ts";
+import { BACKGROUND_DEADLINE_MS, CACHE_WEIGHT, INSTALL_RESERVE_WEIGHT, ISOLATE_POOL, MemoryPool, POOL_WEIGHT, REQUEST_WEIGHT, type Lease } from "../src/memory.ts";
 import { READ_OVERHEAD_WEIGHT, readPackument } from "../src/packument-read.ts";
 import { packageMoment, packageWeight, Upstream, type UpstreamApi } from "../src/upstream.ts";
 
@@ -41,6 +42,126 @@ describe("leases of one pool", () => {
     expect(cache.take(1)).toBe(false);
     expect(pool.charged).toBe(POOL_WEIGHT - REQUEST_WEIGHT + CACHE_WEIGHT);
     expect(pool.peakCharged).toBe(POOL_WEIGHT);
+  });
+
+  // incident 2026-12-03: a burst of scans in one isolate held the whole pool, and every packument read beside them was
+  // refused for room and answered 503
+  test("work other than an install read leaves the install reserve to installs", () => {
+    const pool = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
+    const scan = pool.request(REQUEST_WEIGHT, { install: false });
+    const other = pool.request(REQUEST_WEIGHT, { install: false });
+    const walk = other.child();
+    const install = pool.request();
+
+    expect(scan.take(REQUEST_WEIGHT)).toBe(true);
+    expect(other.take(1)).toBe(false);
+    expect(walk.take(1)).toBe(false);
+    expect(other.exhausted).toBe(true);
+    expect(install.exhausted).toBe(false);
+    expect(install.take(INSTALL_RESERVE_WEIGHT)).toBe(true);
+    expect(pool.charged).toBe(POOL_WEIGHT);
+
+    scan.release();
+    expect(other.take(REQUEST_WEIGHT - INSTALL_RESERVE_WEIGHT)).toBe(true);
+    expect(other.take(1)).toBe(false);
+  });
+
+  // review of c5ebf11: a scan's kept-choice read (kept-choices.ts KeptSide) takes from a background lease, which took the
+  // reserve while the scan's request held the rest
+  test("background work beside a full non-install request cannot take the install reserve", () => {
+    const pool = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
+    const scan = pool.request(REQUEST_WEIGHT, { install: false });
+    const side = pool.backgroundLease();
+
+    expect(scan.take(REQUEST_WEIGHT)).toBe(true);
+    expect(side.take(1)).toBe(false);
+    expect(side.exhausted).toBe(true);
+    expect(pool.request().take(INSTALL_RESERVE_WEIGHT)).toBe(true);
+    side.release();
+  });
+
+  // review of d62dffa: KeptSide checked the pool's whole free room, then took under the lower ceiling, so its read
+  // could make the pool evict cache entries
+  test("a background lease's free room stops at its ceiling", () => {
+    const pool = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
+    const scan = pool.request(REQUEST_WEIGHT, { install: false });
+    const side = pool.backgroundLease();
+
+    expect(scan.take(REQUEST_WEIGHT - MiB)).toBe(true);
+    expect(pool.unused).toBe(INSTALL_RESERVE_WEIGHT + MiB);
+    expect(side.poolRoom).toBe(MiB);
+    expect(pool.request().poolRoom).toBe(INSTALL_RESERVE_WEIGHT + MiB);
+    side.release();
+  });
+
+  test("a kept-choice side beside a scan takes only the room below the ceiling, and never makes the cache give any back", () => {
+    const pool = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
+    const cache = pool.cache();
+    let reclaimed = 0;
+
+    pool.onPressure((need) => {
+      reclaimed += need;
+      cache.give(need);
+    });
+    expect(cache.take(CACHE_WEIGHT)).toBe(true);
+    const scan = pool.request(REQUEST_WEIGHT, { install: false });
+
+    expect(scan.take(POOL_WEIGHT - INSTALL_RESERVE_WEIGHT - CACHE_WEIGHT - MiB)).toBe(true);
+    const side = KeptSide.open(pool);
+
+    expect(side.room).toBe(MiB);
+    expect(side.take(2 * MiB)).toBe(false);
+    expect(side.take(MiB)).toBe(true);
+    expect(reclaimed).toBe(0);
+    side.close();
+  });
+
+  // review of 20e896c: an optional cache write beside a scan evicted a warm package to fit under its ceiling, and the
+  // install read that needed it then had to fetch it again
+  test("background work takes only free room, and never makes the cache give any back", () => {
+    const pool = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
+    const cache = pool.cache();
+    let reclaimed = 0;
+
+    pool.onPressure((need) => {
+      reclaimed += need;
+      cache.give(need);
+    });
+    expect(cache.take(CACHE_WEIGHT)).toBe(true);
+    const scan = pool.request(REQUEST_WEIGHT, { install: false });
+
+    expect(scan.take(POOL_WEIGHT - INSTALL_RESERVE_WEIGHT - CACHE_WEIGHT - MiB)).toBe(true);
+    const write = pool.backgroundLease();
+
+    expect(write.take(2 * MiB)).toBe(false);
+    expect(reclaimed).toBe(0);
+    expect(write.take(MiB)).toBe(true);
+    expect(pool.charged).toBe(POOL_WEIGHT - INSTALL_RESERVE_WEIGHT);
+    write.release();
+  });
+
+  test("the isolate's pool keeps the install reserve; a pool made without one has none", () => {
+    expect(ISOLATE_POOL.installReserve).toBe(INSTALL_RESERVE_WEIGHT);
+    expect(INSTALL_RESERVE_WEIGHT).toBe(POOL_WEIGHT - REQUEST_WEIGHT);
+    expect(new MemoryPool(100).request(100, { install: false }).take(100)).toBe(true);
+  });
+
+  test("the install reserve is taken back from the isolate cache, not refused, when other work needs room below it", () => {
+    const pool = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
+    const cache = pool.cache();
+    let reclaimed = 0;
+
+    pool.onPressure((need) => {
+      reclaimed += need;
+      cache.give(need);
+    });
+    expect(cache.take(CACHE_WEIGHT)).toBe(true);
+    const scan = pool.request(REQUEST_WEIGHT, { install: false });
+
+    expect(scan.take(POOL_WEIGHT - INSTALL_RESERVE_WEIGHT)).toBe(true);
+    expect(reclaimed).toBe(CACHE_WEIGHT);
+    expect(pool.charged).toBe(POOL_WEIGHT - INSTALL_RESERVE_WEIGHT);
+    expect(pool.request().take(INSTALL_RESERVE_WEIGHT)).toBe(true);
   });
 
   test("a block is counted once in the pool and against every holder's limit, until its last holder drops it", () => {
