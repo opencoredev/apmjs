@@ -245,8 +245,8 @@ export type RequestServices = Store | Blobs | Clock | RegistryConfig | Analysis 
  * Every service a request uses, over this Worker's bindings. The Postgres connection and the request's memory lease
  * (memory.ts) live as long as the request.
  */
-export function servicesFor(env: WorkerEnv, settings: RegistrySettings, clock: Layer.Layer<Clock>, background: Background = null, controls: TestControls = PRODUCTION) {
-  const run = runServices(env, settings, clock, background, controls);
+export function servicesFor(env: WorkerEnv, settings: RegistrySettings, clock: Layer.Layer<Clock>, background: Background = null, controls: TestControls = PRODUCTION, install = false) {
+  const run = runServices(env, settings, clock, background, controls, install);
 
   return background === null || settings.upstreamUrl === null
     ? run
@@ -266,8 +266,11 @@ function seeding(env: WorkerEnv, settings: RegistrySettings, clock: Layer.Layer<
   return Seeding.layer({ background, run, now: Date.now });
 }
 
-/** servicesFor without KeptRefresh: what a refresh after the response runs on. */
-function runServices(env: WorkerEnv, settings: RegistrySettings, clock: Layer.Layer<Clock>, background: Background, controls: TestControls) {
+/**
+ * servicesFor without KeptRefresh: what a refresh after the response runs on. `install`: the run is an install read, whose
+ * memory lease may take the install reserve (memory.ts INSTALL_RESERVE_WEIGHT).
+ */
+function runServices(env: WorkerEnv, settings: RegistrySettings, clock: Layer.Layer<Clock>, background: Background, controls: TestControls, install = false) {
   const databaseUrl = env.HYPERDRIVE.connectionString;
   const review = reviewSettings(env);
 
@@ -310,7 +313,7 @@ function runServices(env: WorkerEnv, settings: RegistrySettings, clock: Layer.La
             }),
           );
 
-  return Layer.mergeAll(Layer.provideMerge(Auth.layer({ databaseUrl, options: authOptions(env), baseURL: settings.webUrl, accountEvents: events, passkeyUses }), withScoring), RequestMemory.layer(ISOLATE_POOL));
+  return Layer.mergeAll(Layer.provideMerge(Auth.layer({ databaseUrl, options: authOptions(env), baseURL: settings.webUrl, accountEvents: events, passkeyUses }), withScoring), RequestMemory.layer(ISOLATE_POOL, { install }));
 }
 
 /**
@@ -584,7 +587,7 @@ async function respond({ req, rawEnv, clock, ctx, controls, timing }: Respond): 
         return fail(500, "Internal error");
       }),
     ),
-    Effect.provide(servicesFor(env, settings, clock, ctx === null ? null : (work) => ctx.waitUntil(work), controls)),
+    Effect.provide(servicesFor(env, settings, clock, ctx === null ? null : (work) => ctx.waitUntil(work), controls, isInstallRead(req))),
     Effect.scoped,
     // outside servicesFor, so the Store and Upstream layers find it while they are built
     Effect.provideService(Timing, timing),
