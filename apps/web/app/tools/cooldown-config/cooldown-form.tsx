@@ -15,8 +15,9 @@ export function CooldownForm({ initialDays }: { initialDays: number }) {
   const daysId = useId();
   const exemptId = useId();
 
-  const parsed = Number.parseInt(daysText, 10);
-  const days = Number.isFinite(parsed) ? Math.min(MAX_DAYS, Math.max(MIN_DAYS, parsed)) : initialDays;
+  const days = /^\d+$/.test(daysText.trim()) ? Number(daysText.trim()) : Number.NaN;
+  const daysValid = Number.isInteger(days) && days >= MIN_DAYS && days <= MAX_DAYS;
+  const daysHintId = `${daysId}-hint`;
 
   const entries = exemptText
     .split(/[\s,]+/)
@@ -53,11 +54,15 @@ export function CooldownForm({ initialDays }: { initialDays: number }) {
             min={MIN_DAYS}
             max={MAX_DAYS}
             value={daysText}
+            step={1}
+            aria-invalid={!daysValid}
+            aria-describedby={daysHintId}
             onChange={(e) => setDaysText(e.target.value)}
             className="h-10 w-28 rounded-lg border bg-background px-3 font-mono text-[15px]"
           />
-          <p className="text-[13px] text-muted-foreground">
-            {MIN_DAYS} to {MAX_DAYS}. A version newer than this is skipped for an older one that fits your range.
+          <p id={daysHintId} className={daysValid ? "text-[13px] text-muted-foreground" : "text-[13px] text-warn"}>
+            {daysValid ? `A whole number from ${MIN_DAYS} to ${MAX_DAYS}.` : `Enter a whole number of days from ${MIN_DAYS} to ${MAX_DAYS}.`} Versions newer than this are left out when the
+            manager picks a version. What happens when none is old enough, or a lockfile already has a newer one, depends on the manager.
           </p>
         </div>
         <div className="flex flex-col gap-2">
@@ -83,7 +88,8 @@ export function CooldownForm({ initialDays }: { initialDays: number }) {
 
       <div className="flex min-w-0 flex-col gap-6" aria-live="polite">
         {picked.length === 0 && <p className="text-muted-foreground">Pick at least one package manager.</p>}
-        {MANAGERS.filter((m) => picked.includes(m.id)).map((m) => (
+        {!daysValid && picked.length > 0 && <p className="text-muted-foreground">Fix the number of days to see the config.</p>}
+        {daysValid && MANAGERS.filter((m) => picked.includes(m.id)).map((m) => (
           <CopyBlock
             key={m.id}
             label={`Copy the ${m.name} config`}

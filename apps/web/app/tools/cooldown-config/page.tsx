@@ -82,7 +82,7 @@ export default function CooldownConfig() {
       <header className="flex max-w-2xl flex-col items-center pt-4 text-center sm:pt-10">
         <h1 className="text-[34px] leading-[1.15] font-medium tracking-[-0.02em] text-balance sm:text-5xl sm:leading-[1.12]">Release cooldown config for npm, pnpm, Yarn and Bun.</h1>
         <p className="mt-5 text-lg leading-8 text-pretty text-muted-foreground">
-          A cooldown, or minimum release age, makes your package manager skip any version published less than a set time ago. Pick your package managers and a number of days, then copy the config.
+          A cooldown, or minimum release age, makes your package manager leave out versions published less than a set time ago when it picks which version to install. Pick your package managers and a number of days, then copy the config.
         </p>
         <p className="mt-3 text-[15px] text-muted-foreground">
           A free tool from apm, a registry that checks npm packages before you install them.{" "}
@@ -150,14 +150,14 @@ export default function CooldownConfig() {
         </h2>
         <div className="mt-8 flex flex-col gap-4 text-[17px] leading-7 text-pretty text-muted-foreground">
           <p>
-            apm is a registry in front of npm, and it has a fixed 24-hour cooldown. <Code text="`apm add` warns about a version under a day old, in the package or in its dependency tree, and `apm add --strict` refuses it." /> The{" "}
+            apm is a registry in front of npm with a 24-hour cooldown by default. <Code text="`apm add` warns about a version under a day old, in the package or in its dependency tree, and `apm add --strict` refuses it. `--cooldown <duration>` sets a different window for one add, and `--no-cooldown` turns it off." /> The{" "}
             <a href="https://docs.apmjs.dev/guides/safe-view" className="text-foreground underline underline-offset-4">
               ~safe registry view
             </a>{" "}
-            leaves such versions out for any client, along with versions that score under 40.
+            leaves versions under 24 hours old out for any client, along with versions that score under 40; its 24 hours are fixed.
           </p>
           <p>
-            The 24 hours in apm are fixed. For a longer wait, use the package manager setting above; the two work side by side. A cooldown only waits: apm also scores what each version does at install and run time, with the file and line behind every lost point. See{" "}
+            To make your package manager itself wait, use the setting above; it works alongside apm. A cooldown only waits: apm also scores every version from its tarball, its package.json and its publish history, with the file and line behind every lost point. See{" "}
             <a href="/compare" className="text-foreground underline underline-offset-4">
               npm vs apm
             </a>{" "}

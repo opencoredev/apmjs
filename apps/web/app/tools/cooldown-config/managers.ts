@@ -37,7 +37,7 @@ export const MANAGERS: readonly Manager[] = [
     excludeKey: "min-release-age-exclude[]",
     excludeSince: "11.17.0",
     source: { href: "https://docs.npmjs.com/cli/v11/using-npm/config", label: "npm config docs" },
-    note: "The exclude list takes package names or minimatch globs and can be set more than once. `before` (a fixed date) can sit beside it; when both are in the same file, `before` wins.",
+    note: "The exclude list takes package names or minimatch globs and can be set more than once. When no version in your range is old enough, the install fails. Since npm 11.15.0, `before` (a fixed date) can sit beside it; when both are in the same file, `before` wins.",
   },
   {
     id: "pnpm",
@@ -48,7 +48,7 @@ export const MANAGERS: readonly Manager[] = [
     since: "10.16",
     excludeKey: "minimumReleaseAgeExclude",
     source: { href: "https://pnpm.io/settings/dependency-resolution#minimumreleaseage", label: "pnpm settings" },
-    note: "pnpm's docs give 1440 (one day) as the default. Setting it explicitly also turns on `minimumReleaseAgeStrict`.",
+    note: "pnpm 11 defaults to 1440 (one day) and pnpm 10 to 0 (off). In pnpm 11, setting it explicitly also turns on `minimumReleaseAgeStrict`.",
   },
   {
     id: "yarn",
@@ -70,7 +70,7 @@ export const MANAGERS: readonly Manager[] = [
     since: "1.3",
     excludeKey: "minimumReleaseAgeExcludes",
     source: { href: "https://bun.com/docs/pm/cli/install", label: "Bun install docs" },
-    note: "Goes under `[install]`. A bare name exempts every version of that package; since Bun 1.4.4 an entry like `typescript@5.4.5` exempts only that version, and the value may also be written as `3d` or `12 hours`.",
+    note: "Goes under `[install]`: if your bunfig.toml already has that table, add the two keys to it instead of a second one. Versions already in bun.lock stay as they are. A bare name exempts every version of that package; since Bun 1.4.4 an entry like `typescript@5.4.5` exempts only that version, and the value may also be a quoted string such as `\"3d\"` or `\"12 hours\"`.",
   },
 ];
 
@@ -83,11 +83,16 @@ export function valueFor(unit: Manager["unit"], days: number): number {
   return days * 24 * 60 * 60;
 }
 
-/** An npm package name, scoped or not. Anything else is left out of the generated files. */
-const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+/**
+ * A name that can be on the npm registry, scoped or not. Capital letters are allowed, since older packages such as
+ * JSONStream have them; names npm reserves are not. Anything else is left out of the generated files.
+ */
+const PACKAGE_NAME = /^(@[a-zA-Z0-9-~][a-zA-Z0-9-._~]*\/)?[a-zA-Z0-9-~][a-zA-Z0-9-._~]*$/;
+
+const RESERVED = new Set(["node_modules", "favicon.ico"]);
 
 export function isPackageName(text: string): boolean {
-  return text.length <= 214 && PACKAGE_NAME.test(text);
+  return text.length <= 214 && PACKAGE_NAME.test(text) && !RESERVED.has(text.toLowerCase());
 }
 
 /** The config text for one manager. YAML quotes every name, since a scoped name starts with `@`. */
