@@ -38,6 +38,15 @@ export const REQUEST_WEIGHT = 72 * MiB;
 export const CACHE_WEIGHT = 32 * MiB;
 
 /**
+ * The room in the pool only install reads (the packument and tarball routes, degraded.ts isInstallRead) may take, so
+ * other work in the isolate (scans, resolve walks, queue jobs, and every background lease: kept-choice reads, shared-cache
+ * writes, review summaries) holding the pool never leaves an
+ * install with nothing: a burst of scans did, and every packument read beside them answered 503. POOL_WEIGHT less
+ * REQUEST_WEIGHT, so one request alone still has its whole REQUEST_WEIGHT.
+ */
+export const INSTALL_RESERVE_WEIGHT = POOL_WEIGHT - REQUEST_WEIGHT;
+
+/**
  * How long background work may run before it is told to stop: its lease's signal aborts then. The lease is not given
  * back at the deadline: the work lets go once it has stopped (and dropped what it refers to), and work that does not
  * stop keeps its charge, so the pool never counts as free memory something still refers to.
@@ -67,6 +76,8 @@ export class Lease {
   readonly pool: MemoryPool;
   readonly kind: LeaseKind;
   readonly limit: number;
+  /** Whether it may take the install reserve (INSTALL_RESERVE_WEIGHT); a child's root decides for it. */
+  readonly install: boolean;
   private readonly parent: Lease | null;
   /** Weight only this lease holds (take/give), not its blocks or its children's. */
   private own = 0;
@@ -81,11 +92,12 @@ export class Lease {
   private openFlag = true;
 
   /** @internal made by MemoryPool and Lease.child only */
-  constructor(input: { pool: MemoryPool; kind: LeaseKind; limit: number; parent: Lease | null }) {
+  constructor(input: { pool: MemoryPool; kind: LeaseKind; limit: number; parent: Lease | null; install?: boolean }) {
     this.pool = input.pool;
     this.kind = input.kind;
     this.limit = input.limit;
     this.parent = input.parent;
+    this.install = input.install ?? true;
   }
 
   get open(): boolean {
@@ -109,7 +121,17 @@ export class Lease {
 
   /** Nothing more fits: a read would be refused at its first kept byte. */
   get exhausted(): boolean {
-    return this.full() || !this.pool.hasRoom();
+    return this.full() || !this.pool.hasRoom(this.root.ceiling);
+  }
+
+  /** The room the pool has free below this lease's ceiling, before any holder is asked to give some back. */
+  get poolRoom(): number {
+    return Math.max(0, this.root.ceiling - this.pool.charged);
+  }
+
+  /** How far this lease's takes may fill the pool: all of it for an install read, less the install reserve otherwise. */
+  get ceiling(): number {
+    return this.install ? this.pool.limit : this.pool.limit - Math.min(this.pool.installReserve, this.pool.limit);
   }
 
   /** This lease or a parent is at its limit. */
@@ -141,7 +163,7 @@ export class Lease {
 
     if (n <= 0) return true;
 
-    if (!this.fits(n) || !this.pool.reserve(n)) return false;
+    if (!this.fits(n) || !this.pool.reserve(n, this.root.ceiling)) return false;
     this.own += n;
     this.count(n);
 
@@ -263,7 +285,7 @@ export class BackgroundLease extends Lease {
 
   /** @internal made by MemoryPool.backgroundLease only */
   constructor(input: { pool: MemoryPool; deadline: number; ms: number }) {
-    super({ pool: input.pool, kind: "background", limit: Number.POSITIVE_INFINITY, parent: null });
+    super({ pool: input.pool, kind: "background", limit: Number.POSITIVE_INFINITY, parent: null, install: false });
     this.deadline = input.deadline;
     this.signal = this.stopper.signal;
     this.timer = setTimeout(() => this.stop(), input.ms);
@@ -292,6 +314,8 @@ export type Reclaimer = (need: number) => void;
 
 export class MemoryPool {
   readonly limit: number;
+  /** The room only install read leases may take: INSTALL_RESERVE_WEIGHT for the isolate's pool, none by default. */
+  readonly installReserve: number;
   private used = 0;
   private peak = 0;
   private readonly reclaimers: Reclaimer[] = [];
@@ -299,9 +323,10 @@ export class MemoryPool {
   private cacheLease: Lease | null = null;
   private readonly clock: () => number;
 
-  constructor(limit: number = POOL_WEIGHT, clock: () => number = Date.now) {
+  constructor(limit: number = POOL_WEIGHT, clock: () => number = Date.now, installReserve = 0) {
     this.limit = limit;
     this.clock = clock;
+    this.installReserve = installReserve;
   }
 
   /** What every open lease's own weight and every live block weigh together. */
@@ -318,9 +343,12 @@ export class MemoryPool {
     this.peak = this.used;
   }
 
-  /** A request's lease: the route handler opens one and every read the request makes takes from it. */
-  request(limit: number = REQUEST_WEIGHT): Lease {
-    return new Lease({ pool: this, kind: "request", limit, parent: null });
+  /**
+   * A request's lease: the route handler opens one and every read the request makes takes from it. Only an install
+   * read's (`install`) may take the install reserve.
+   */
+  request(limit: number = REQUEST_WEIGHT, use: { install: boolean } = { install: true }): Lease {
+    return new Lease({ pool: this, kind: "request", limit, parent: null, install: use.install });
   }
 
   /** The isolate cache's lease, one per pool (`limit` counts only when it is first made). */
@@ -356,11 +384,11 @@ export class MemoryPool {
     return Math.max(0, this.limit - this.used);
   }
 
-  /** @internal */
-  reserve(n: number): boolean {
-    if (this.used + n > this.limit) this.makeRoom(this.used + n - this.limit);
+  /** @internal `ceiling`: how far this take may fill the pool (Lease.ceiling). */
+  reserve(n: number, ceiling: number = this.limit): boolean {
+    if (this.used + n > ceiling) this.makeRoom(this.used + n - ceiling);
 
-    if (this.used + n > this.limit) return false;
+    if (this.used + n > ceiling) return false;
     this.used += n;
     this.peak = Math.max(this.peak, this.used);
 
@@ -372,12 +400,12 @@ export class MemoryPool {
     this.used -= n;
   }
 
-  /** Whether one more byte fits, after asking holders that can give room back. */
-  hasRoom(): boolean {
-    if (this.used < this.limit) return true;
-    this.makeRoom(1);
+  /** Whether one more byte fits under `ceiling`, after asking holders that can give room back. */
+  hasRoom(ceiling: number = this.limit): boolean {
+    if (this.used < ceiling) return true;
+    this.makeRoom(this.used - ceiling + 1);
 
-    return this.used < this.limit;
+    return this.used < ceiling;
   }
 
   /** @internal */
@@ -401,7 +429,7 @@ export class MemoryPool {
 }
 
 /** This isolate's pool: module state, so every request the isolate runs shares it. */
-export const ISOLATE_POOL = new MemoryPool();
+export const ISOLATE_POOL = new MemoryPool(POOL_WEIGHT, Date.now, INSTALL_RESERVE_WEIGHT);
 
 /**
  * The lease of the request (or queue job, or sweep) being run: its entry point (worker.ts) opens it, and every route
@@ -411,13 +439,13 @@ export const ISOLATE_POOL = new MemoryPool();
 export class RequestMemory extends Context.Service<RequestMemory, Lease>()("@apm/registry/RequestMemory") {
   /**
    * A request lease from `pool` for each run this layer is provided to, released when the run ends; a streamed answer
-   * that retained it keeps it open until its last byte.
+   * that retained it keeps it open until its last byte. `install`: whether the run is an install read (MemoryPool.request).
    */
-  static layer(pool: MemoryPool = ISOLATE_POOL): Layer.Layer<RequestMemory> {
+  static layer(pool: MemoryPool = ISOLATE_POOL, use: { install: boolean } = { install: true }): Layer.Layer<RequestMemory> {
     return Layer.effect(
       RequestMemory,
       Effect.acquireRelease(
-        Effect.sync(() => pool.request()),
+        Effect.sync(() => pool.request(REQUEST_WEIGHT, use)),
         (lease) => Effect.sync(() => lease.release()),
       ),
     );
