@@ -374,4 +374,60 @@ describe("osvFeed", () => {
     expect(await lookup(root, [{ name: "../etc", version: "1.0.0" }, { name: "ok-name", version: "1.0.0 || x" }, { name: "ok-name", version: "x".repeat(300) }])).toEqual([]);
     expect(osv.asked).toBe(before);
   });
+
+  test("lookup reuses a fresh data center cache entry across cold isolates without asking OSV", async () => {
+    const root = `${osvServer.url.href}${crypto.randomUUID()}/`;
+    const store = new Map<string, string>();
+    const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, "caches");
+
+    const fakeCache = {
+      match: async (req: RequestInfo | URL): Promise<Response | undefined> => {
+        const key = req instanceof Request ? req.url : String(req);
+        const raw = store.get(key);
+
+        return raw === undefined ? undefined : new Response(raw, { headers: { "content-type": "application/json" } });
+      },
+      put: async (req: RequestInfo | URL, res: Response): Promise<void> => {
+        const key = req instanceof Request ? req.url : String(req);
+
+        store.set(key, await res.text());
+      },
+    };
+
+    Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: { default: fakeCache } });
+
+    try {
+      const pending: Promise<void>[] = [];
+
+      const bg = (work: Promise<void>) => {
+        pending.push(work);
+      };
+
+      // Pre-seed a fresh DC entry for a cold-isolate miss (never seen in isolate CACHE)
+      const dcKey = `https://osv-cache.apmjs.internal/v1-lookup/${encodeURIComponent(`${root} evil-root@1.0.0`)}`;
+
+      store.set(dcKey, JSON.stringify({ fetchedAt: Date.now(), ids: ["MAL-2026-0001"] }));
+
+      const before = osv.asked;
+
+      const got = await Effect.runPromise(
+        Effect.flatMap(KnownMalicious, (k) => k.lookup([{ name: "evil-root", version: "1.0.0" }])).pipe(Effect.provide(osvFeed(root, fetch, bg))),
+      );
+
+      expect(got).toEqual([{ name: "evil-root", version: "1.0.0", ids: ["MAL-2026-0001"] }]);
+      expect(osv.asked).toBe(before);
+
+      // A miss writes through to DC cache via background waitUntil
+      const got2 = await Effect.runPromise(
+        Effect.flatMap(KnownMalicious, (k) => k.lookup([{ name: "evil-dep", version: "1.0.0" }])).pipe(Effect.provide(osvFeed(root, fetch, bg))),
+      );
+
+      await Promise.all(pending);
+      expect(got2).toEqual([{ name: "evil-dep", version: "1.0.0", ids: ["MAL-2026-0003"] }]);
+      expect(store.has(`https://osv-cache.apmjs.internal/v1-lookup/${encodeURIComponent(`${root} evil-dep@1.0.0`)}`)).toBe(true);
+    } finally {
+      if (prevDescriptor !== undefined) Object.defineProperty(globalThis, "caches", prevDescriptor);
+      else Reflect.deleteProperty(globalThis, "caches");
+    }
+  });
 });
