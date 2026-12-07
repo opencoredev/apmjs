@@ -1,11 +1,12 @@
 // The parts the registry keeps working on through a database outage, one at a time: the block list's merges (it is
 // never less strict than the database), the database guard (bounded waits, and a failure that stays the request's
 // own), and the health answer's summary.
+import * as Net from "node:net";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { ConnectionError, SqlError, UnknownError } from "effect/sql/SqlError";
 import { reconciled, SYNC_GRACE_MS, verdictFor, withBlocks, type BlocklistBody } from "../src/blocklist.ts";
-import { guardFor, isDatabaseUnavailable, meansUnreachable, StalledConnection, STATEMENT_TIMEOUT_MS } from "../src/db-health.ts";
+import { guardFor, isDatabaseUnavailable, meansUnreachable, RequestConnections, StalledConnection, STATEMENT_TIMEOUT_MS } from "../src/db-health.ts";
 import { summarize, type Check, type Health } from "../src/health.ts";
 
 const EMPTY: BlocklistBody = { format: 1, syncedAt: null, local: [], confirmed: [] };
@@ -122,6 +123,27 @@ describe("the database guard", () => {
 
   test("the default statement timeout is the documented 8 s", () => {
     expect(STATEMENT_TIMEOUT_MS).toBe(8_000);
+  });
+
+  test("reset clears unavailable and connection-loss latches, and sockets closed by reset never re-trip lost", async () => {
+    const conns = new RequestConnections();
+    const guard = guardFor({}, conns);
+
+    const s1 = new Net.Socket();
+    conns.track(s1);
+    // server closes idle socket s1 -> trips conns.lost -> guard refuses statement
+    s1.emit("close");
+    const first = await Effect.runPromise(Effect.flip(guard.statement("setUpstreamAnalysis", Effect.succeed(1))));
+    expect(isDatabaseUnavailable(first)).toBe(true);
+
+    // track an open socket s2, then reset: s2 is destroyed and its delayed close event must NOT re-trip lost
+    const s2 = new Net.Socket();
+    conns.track(s2);
+    guard.reset();
+    expect(s2.destroyed).toBe(true);
+    s2.emit("close");
+    expect(conns.lost).toBe(false);
+    expect(await Effect.runPromise(guard.statement("setUpstreamAnalysis", Effect.succeed(42)))).toBe(42);
   });
 });
 

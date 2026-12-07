@@ -122,24 +122,31 @@ export function meansUnreachable(error: SqlError): boolean {
  */
 export class RequestConnections {
   readonly open = new Set<Net.Socket>();
+  readonly #closedByGuard = new WeakSet<Net.Socket>();
   /** A connection closed while the guard had not closed it. */
   lost = false;
-  #closing = false;
 
   track(socket: Net.Socket): void {
     this.open.add(socket);
     socket.on("close", () => {
       this.open.delete(socket);
 
-      if (!this.#closing) this.lost = true;
+      if (!this.#closedByGuard.has(socket)) this.lost = true;
     });
   }
 
   /** Closes every connection; what still waits on one ends now. */
   closeAll(): void {
-    this.#closing = true;
+    for (const socket of this.open) {
+      this.#closedByGuard.add(socket);
+      socket.destroy();
+    }
+  }
 
-    for (const socket of this.open) socket.destroy();
+  /** Clears a prior loss after closing any remaining sockets, so a deliberate retry starts clean. */
+  reset(): void {
+    this.closeAll();
+    this.lost = false;
   }
 }
 
@@ -241,6 +248,8 @@ export type DatabaseGuard = {
   readonly failure: (operation: string, error: SqlError) => StoreError;
   /** Fails at once once this request has taken the database as unavailable (or lost a connection); for work that opens a transaction, or acts on what it read. */
   readonly ready: (operation: string) => Effect.Effect<void, StoreError>;
+  /** Clears an unavailable state and any closed-connection latch so a deliberate retry (durable analysis writes) can open a fresh pooled connection. */
+  readonly reset: () => void;
 };
 
 /** The guard of the request's database, beside its SqlClient: for modules that send their own statements (review.ts). */
@@ -301,9 +310,16 @@ export function guardFor(timings: GuardTimings = {}, conns: RequestConnections =
       return unavailable === null ? Effect.void : Effect.fail(unavailableError(operation, `${unavailable}; not tried again in this request`, null));
     });
 
+  const reset = (): void => {
+    unavailable = null;
+    closedByUs = false;
+    conns.reset();
+  };
+
   return {
     failure,
     ready,
+    reset,
     statement: <A>(operation: string, effect: Effect.Effect<A, SqlError>) =>
       Effect.andThen(
         ready(operation),

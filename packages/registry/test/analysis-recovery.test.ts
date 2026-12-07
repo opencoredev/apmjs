@@ -13,6 +13,7 @@ import { z } from "zod";
 import { Client } from "pg";
 import { SCORER } from "@apm/core";
 import { freshDatabase } from "../../../tests/acceptance/postgres.ts";
+import { startDatabaseLink } from "../../../tests/acceptance/db-link.ts";
 import { Analysis, BACKGROUND_PER_SWEEP, FETCH_GIVE_UP_MS, WORKER_CPU_MS, MAX_FAILED_RUNS, QUEUE_SEND_TIMEOUT_MS, MAX_FETCH_FAILURES, RECOVER_ACCEPTED_SHARE, RECOVER_PER_SWEEP, REQUEUE_AFTER_MS, RUN_WINDOW_MS, type AnalysisJob, type AnalysisQueue, type JobOutcome } from "../src/analysis.ts";
 import { Clock } from "../src/clock.ts";
 import { Store, type VersionRecord } from "../src/db.ts";
@@ -744,6 +745,50 @@ describe("a run the store fails is the registry's failure, not the package's", (
       expect(second).toBe("stored");
       expect(await incompleteOf(sql, "lost-pkg")).toBe(false);
       expect(z.array(z.object({ starts: z.number(), fetch_failures: z.number() })).parse(await sql("SELECT starts, fetch_failures FROM analysis_outcomes WHERE package = 'lost-pkg'"))).toEqual([{ starts: 2, fetch_failures: 1 }]);
+    });
+  }, 120_000);
+
+  test("an idle database connection closed mid-analysis is replaced on a new connection, and the full analysis is stored", async () => {
+    await withRig(async (db, sql) => {
+      const link = await startDatabaseLink(db.url);
+
+      try {
+        const up = upstreamStub(["idle-drop-pkg"]);
+
+        // wrap tarball() so the idle Hyperdrive/Postgres TCP connection is dropped while the tarball is fetched,
+        // reproducing the production conns.lost -> DatabaseUnavailable failure before setUpstreamAnalysis
+        const droppingUpstream = Layer.effect(
+          Upstream,
+          Effect.gen(function* () {
+            const real = yield* Upstream;
+
+            return Upstream.of({
+              ...real,
+              tarball: (pkg, version) =>
+                Effect.gen(function* () {
+                  link.set("refuse");
+                  yield* Effect.promise(() => Bun.sleep(50));
+                  link.set("up");
+
+                  return yield* real.tarball(pkg, version);
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(up.layer));
+
+        const outcome = await Effect.runPromise(
+          Effect.flatMap(Analysis, (a) => a.runJob({ name: "idle-drop-pkg", version: "1.0.0" })).pipe(
+            Effect.provide(layerFor({ url: link.url, now: T0, upstream: droppingUpstream, queue: null })),
+            Effect.scoped,
+          ),
+        );
+
+        expect(outcome).toBe("stored");
+        expect(link.accepted()).toBeGreaterThanOrEqual(2);
+        expect(await incompleteOf(sql, "idle-drop-pkg")).toBe(false);
+      } finally {
+        await link.stop();
+      }
     });
   }, 120_000);
 });
