@@ -51,8 +51,11 @@ const MAX_CACHED = 20_000;
 /** OSV's limit on one batch query. */
 export const OSV_BATCH = 1000;
 
-/** What one request may spend waiting on OSV, all its lookups together. */
-export const REQUEST_BUDGET_MS = 3_000;
+/** What one request may spend waiting on OSV, all its lookups together (absorbs api.osv.dev 3-4s tail spikes). */
+export const REQUEST_BUDGET_MS = 4_000;
+
+/** Cap per-request Cache API reads/writes for lookup() so large scan batches do not consume Worker subrequest limits. */
+const MAX_SHARED_LOOKUP = 64;
 
 /** How long a name's advisories are kept (advisoriesFor). A version newly listed is withheld within this long. */
 export const NAME_FRESH_MS = 5 * 60_000;
@@ -171,6 +174,37 @@ function sharedWrite(key: string, entry: NameEntry, background: FeedBackground):
   if (typeof caches === "undefined") return;
   const res = new Response(JSON.stringify(entry), { headers: { "content-type": "application/json", "cache-control": `max-age=${NAME_STALE_MS / 1000}` } });
   const put = within(caches.default.put(sharedKey(key), res), SHARED_WRITE_MS).then(() => undefined);
+
+  if (background === null) void put;
+  else background(put);
+}
+
+const LookupEntry = z.object({ fetchedAt: z.number(), ids: z.array(z.string()) });
+
+type LookupEntry = z.infer<typeof LookupEntry>;
+
+/** The data center's cache key for one name@version lookup answer. This host is never fetched; it only names the entry. */
+const sharedLookupKey = (key: string): Request => new Request(`https://osv-cache.apmjs.internal/v1-lookup/${encodeURIComponent(key)}`);
+
+/** The data center's copy of one name@version lookup answer, or null: none outside a Worker, a miss, a late or unreadable one. */
+async function sharedLookupRead(key: string): Promise<LookupEntry | null> {
+  if (typeof caches === "undefined") return null;
+  const got = await matchWithin({ cache: caches.default, key: sharedLookupKey(key), ms: SHARED_MS, operation: "osv-lookup-copy" });
+
+  if (got.kind !== "hit") return null;
+  const body = await within(got.res.json(), SHARED_MS);
+
+  if (body.kind !== "done") return null;
+  const parsed = LookupEntry.safeParse(body.value);
+
+  return parsed.success ? parsed.data : null;
+}
+
+/** Gives the data center a copy of one name@version lookup answer after the response, in the request's waitUntil when it has one. */
+function sharedLookupWrite(key: string, entry: LookupEntry, background: FeedBackground): void {
+  if (typeof caches === "undefined") return;
+  const res = new Response(JSON.stringify(entry), { headers: { "content-type": "application/json", "cache-control": `max-age=${CACHE_MS / 1000}` } });
+  const put = within(caches.default.put(sharedLookupKey(key), res), SHARED_WRITE_MS).then(() => undefined);
 
   if (background === null) void put;
   else background(put);
@@ -436,13 +470,36 @@ export function osvFeed(baseUrl: string, fetcher: typeof fetch = fetch, backgrou
           const now = Date.now();
           const wanted = new Map(pkgs.filter(askable).map((p) => [keyOf(p), p]));
           const known = new Map<string, string[]>();
-          const missing: PackageVersion[] = [];
+          const isolateMissing: PackageVersion[] = [];
 
           for (const [key, p] of wanted) {
             const hit = CACHE.get(cacheKey(p));
 
             if (hit && hit.until > now) known.set(key, hit.ids);
-            else missing.push(p);
+            else isolateMissing.push(p);
+          }
+
+          const missing: PackageVersion[] = [];
+
+          if (isolateMissing.length > 0 && isolateMissing.length <= MAX_SHARED_LOOKUP && typeof caches !== "undefined") {
+            const sharedHits = yield* Effect.forEach(
+              isolateMissing,
+              (p) => Effect.promise(() => sharedLookupRead(cacheKey(p)).catch(() => null)),
+              { concurrency: 16 },
+            );
+
+            isolateMissing.forEach((p, idx) => {
+              const entry = sharedHits[idx] ?? null;
+
+              if (entry !== null && entry.fetchedAt <= now && now - entry.fetchedAt < CACHE_MS) {
+                remember(cacheKey(p), entry.ids, entry.fetchedAt + CACHE_MS);
+                known.set(keyOf(p), entry.ids);
+              } else {
+                missing.push(p);
+              }
+            });
+          } else {
+            missing.push(...isolateMissing);
           }
 
           for (let i = 0; i < missing.length && !stopped && spentMs < REQUEST_BUDGET_MS; i += OSV_BATCH) {
@@ -456,11 +513,17 @@ export function osvFeed(baseUrl: string, fetcher: typeof fetch = fetch, backgrou
               break;
             }
 
+            const cacheInDc = chunk.length <= MAX_SHARED_LOOKUP;
+
             chunk.forEach((p, j) => {
               const ids = got.success[j];
 
               if (ids === null || ids === undefined) return;
-              remember(cacheKey(p), ids, now + CACHE_MS);
+              const ck = cacheKey(p);
+
+              remember(ck, ids, now + CACHE_MS);
+
+              if (cacheInDc) sharedLookupWrite(ck, { fetchedAt: now, ids }, background);
               known.set(keyOf(p), ids);
             });
           }
