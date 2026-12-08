@@ -123,7 +123,7 @@ Every score carries a shorter form of this list as "not checked". These are know
 - **Files only a computed path loads.** Docs, JSON and style files are read only when code reaches them by a path apm can work out. `require(name)` pointing elsewhere shows up as `dynamic-require`.
 - **A popular name under another scope**, such as `@someone/react`. Scopes exist so names can be reused.
 - **The publisher's machine or CI.** A compromised build that ships a quiet backdoor in clean-looking code scores well.
-- **Known vulnerabilities.** Published security advisories (CVEs) are not part of the score or the install verdict. In a project, [`apm audit`](/reference/cli#apm-audit) or `npm audit` lists the advisories for what is installed. The one advisory feed the verdict does read is for malware; see the [security model](/concepts/security-model).
+- **Known vulnerabilities.** Published security advisories (CVEs) are not part of the score or the install verdict. To list them, run [`apm audit`](/reference/cli#apm-audit), which checks the packages in `node_modules`, or `npm audit`, which checks the tree in an npm lockfile. The one advisory feed the verdict does read is for malware; see the [security model](/concepts/security-model).
 
 ## Why it has false positives, and what fixes them
 
