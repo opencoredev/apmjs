@@ -574,7 +574,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
             return yield* runStarted(job, begun, now).pipe(
               Effect.catchTag("StoreError", (e) =>
                 Effect.logWarning("analysis run lost its store", { name: job.name, version: job.version, operation: e.operation }).pipe(
-                  Effect.andThen(durable(store.failFetch({ name: job.name, version: job.version, errorClass: `store unavailable (${e.operation})`, now, runMs: RUN_WINDOW_MS }))),
+                  Effect.andThen(durable(store.failFetch({ name: job.name, version: job.version, start: begun.starts, errorClass: `store unavailable (${e.operation})`, now, runMs: RUN_WINDOW_MS }))),
                   Effect.as<JobOutcome>("retry"),
                   // the store is gone altogether: the start stays, and the sweep finds it once RUN_WINDOW_MS pass
                   Effect.catchTag("StoreError", () => Effect.fail(e)),
@@ -601,7 +601,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
               return "unscorable";
             }
 
-            const fetchFailed = (errorClass: string): Effect.Effect<JobOutcome, StoreError> => durable(store.failFetch({ name: job.name, version: job.version, errorClass, now, runMs: RUN_WINDOW_MS })).pipe(Effect.as("retry"));
+            const fetchFailed = (errorClass: string): Effect.Effect<JobOutcome, StoreError> => durable(store.failFetch({ name: job.name, version: job.version, start: begun.starts, errorClass, now, runMs: RUN_WINDOW_MS })).pipe(Effect.as("retry"));
             // the job's own lease (worker.ts opens one per queue message, and one for the sweep that runs jobs itself)
             // whether this version already has an analysis is all the job reads of the scores (trimmed), never the
             // package's whole history of them (next: 61 analyses, 16 MB, on every delivery)

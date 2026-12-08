@@ -144,6 +144,14 @@ describe("the database guard", () => {
     s2.emit("close");
     expect(conns.lost).toBe(false);
     expect(await Effect.runPromise(guard.statement("setUpstreamAnalysis", Effect.succeed(42)))).toBe(42);
+
+    // a new socket opened after reset still trips lost if it closes unexpectedly
+    const s3 = new Net.Socket();
+    conns.track(s3);
+    s3.emit("close");
+    expect(conns.lost).toBe(true);
+    const second = await Effect.runPromise(Effect.flip(guard.statement("setUpstreamAnalysis", Effect.succeed(99))));
+    expect(isDatabaseUnavailable(second)).toBe(true);
   });
 });
 
