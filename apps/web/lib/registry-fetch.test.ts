@@ -1,7 +1,7 @@
 // Runs fetchJson against a real local server, so timeouts, caps and statuses are the real thing.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { classifyStatus, fetchJson, readCappedText, type Fetched } from "./registry-fetch";
+import { classifyStatus, fetchJson, fetchJsonDetail, MAX_ERROR_BODY_BYTES, readCappedText, type Fetched } from "./registry-fetch";
 
 const Doc = z.object({ name: z.string() });
 
@@ -24,6 +24,10 @@ beforeAll(() => {
           return Response.json({ error: "boom" }, { status: 500 });
         case "/unavailable":
           return new Response("down", { status: 503 });
+        case "/pending-score":
+          return Response.json({ error: "This version is not scored yet.", pending: true }, { status: 503 });
+        case "/big-error":
+          return new Response("x".repeat(MAX_ERROR_BODY_BYTES + 1024), { status: 503 });
         case "/wrong-shape":
           return Response.json({ ok: true });
         case "/not-json":
@@ -106,6 +110,18 @@ describe("fetchJson error mapping", () => {
 
     controller.abort();
     expect((await pending).kind).toBe("unavailable");
+  });
+
+  test("fetchJsonDetail drains small non-2xx bodies and caps oversized ones", async () => {
+    const pending = await fetchJsonDetail({ url: `${base}/pending-score`, schema: Doc });
+
+    expect(pending.result).toEqual({ kind: "unavailable", reason: { kind: "status", status: 503 } });
+    expect(pending.errorBody).toBe(JSON.stringify({ error: "This version is not scored yet.", pending: true }));
+
+    const big = await fetchJsonDetail({ url: `${base}/big-error`, schema: Doc });
+
+    expect(big.result).toEqual({ kind: "unavailable", reason: { kind: "status", status: 503 } });
+    expect(big.errorBody).toBeNull();
   });
 });
 
