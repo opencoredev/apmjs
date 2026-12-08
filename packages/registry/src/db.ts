@@ -740,11 +740,12 @@ export type StoreApi = {
   readonly startAnalysis: (input: { name: string; version: string; now: number; runMs: number }) => Effect.Effect<AnalysisStart, StoreError>;
   /**
    * Records that a run ended because the upstream could not be asked or would not serve the tarball yet: its start
-   * stays counted, `fetch_failures` goes up, `errorClass` is kept, the first such failure's time is kept, and the run
-   * counts as ended (started `runMs` before `now`), so the queue's next delivery or the sweep may start it again.
-   * Returns the fetch failures so far; null when already decided.
+   * stays counted, `fetch_failures` goes up once for that `start`, `errorClass` is kept, the first such failure's time
+   * is kept, and the run counts as ended (started `runMs` before `now`), so the queue's next delivery or the sweep may
+   * start it again. Returns the fetch failures so far; null when already decided, already reported for `start`, or
+   * superseded by a newer start.
    */
-  readonly failFetch: (input: { name: string; version: string; errorClass: string; now: number; runMs: number }) => Effect.Effect<number | null, StoreError>;
+  readonly failFetch: (input: { name: string; version: string; start: number; errorClass: string; now: number; runMs: number }) => Effect.Effect<number | null, StoreError>;
   /**
    * Records that a run failed with an error it reported: its start stays counted, `errorClass` is kept, and the run
    * counts as ended (started `runMs` before `now`), so the next delivery or the sweep may start it again. Returns how
@@ -1871,12 +1872,13 @@ const make = (faults: ReadonlySet<StoreFault>, guard: DatabaseGuard) => Effect.g
 
         return decided ? ({ kind: "decided" } satisfies AnalysisStart) : ({ kind: "running" } satisfies AnalysisStart);
       }),
-    failFetch: ({ name, version, errorClass, now, runMs }) =>
+    failFetch: ({ name, version, start, errorClass, now, runMs }) =>
       run(
         "failFetch",
         sql`UPDATE analysis_outcomes SET fetch_failures = fetch_failures + 1, last_error = ${errorClass.slice(0, 200)}, started_at = ${now - runMs},
               fetch_failed_since = COALESCE(fetch_failed_since, ${now}), reported_start = starts
             WHERE package = ${name} AND version = ${version} AND scorer = ${SCORER} AND outcome IS NULL
+              AND starts = ${start} AND reported_start IS DISTINCT FROM ${start}
             RETURNING fetch_failures`,
         one(z.object({ fetch_failures: Int })).transform((row) => row?.fetch_failures ?? null),
       ),

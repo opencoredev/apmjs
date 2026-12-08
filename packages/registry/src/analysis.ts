@@ -27,10 +27,11 @@
 // any. What a registry before apm-score-v11 refused for those caps decides nothing for this scorer: outcomes, like
 // analyses, are kept per scorer.
 import { RequestMemory } from "./memory.ts";
-import { Context, Duration, Effect, Layer } from "effect";
+import { Context, Duration, Effect, Layer, Option } from "effect";
 import { ambiguousPaths, analyze, ArchiveError, failedAnalysis, MAX_ANALYSIS_WORK, Meter, MeterExhausted, parseAnalysis, readTarball, unfinishedAnalysis, type Analysis as Scored, type TarEntry } from "@apm/core";
 import { Clock } from "./clock.ts";
 import { Manifest, Store, type AnalysisStart, type RunHistory, type Unscorable, type VersionRecord } from "./db.ts";
+import { Guard, isDatabaseUnavailable } from "./db-health.ts";
 import { isWithheld } from "./withheld.ts";
 import { SEED_INTAKE_MAX, SEED_INTAKE_WINDOW_MS } from "./seeding.ts";
 import { QueueError, type BlobError, type StoreError } from "./errors.ts";
@@ -320,6 +321,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
       Analysis,
       Effect.gen(function* () {
         const store = yield* Store;
+        const guard = Option.getOrNull(yield* Effect.serviceOption(Guard));
         const upstream = yield* Upstream;
         const clock = yield* Clock;
         const timeAnalysis = timed(yield* timingOrNull, "analysis");
@@ -411,7 +413,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
             const d = digestOf(v);
             const digest = d ? digestLabel(d) : null;
 
-            yield* store.setUnscorable({ name: pkg.name, version: v.version, unscorable, digest, at: yield* clock.now });
+            yield* durable(store.setUnscorable({ name: pkg.name, version: v.version, unscorable, digest, at: yield* clock.now }));
             v.unscorable = { ...unscorable, digest };
 
             return v;
@@ -419,9 +421,15 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
 
         /**
          * A result's write, tried again on a store error: the pool opens a new connection for each try. On staging a
-         * Hyperdrive connection closed under vite 8.3.8's finished analysis, and without a retry that lost the run.
+         * Hyperdrive connection closed under vite 8.3.8's finished analysis, and on production idle Hyperdrive sockets
+         * closed mid-analysis tripped the request guard's closed-connection latch (`conns.lost`), blocking every retry
+         * and `failFetch`. Resetting the guard on DatabaseUnavailable lets the pool open a fresh connection on retry.
          */
-        const durable = <A>(write: Effect.Effect<A, StoreError>): Effect.Effect<A, StoreError> => write.pipe(Effect.retry({ times: STORE_RETRIES }));
+        const durable = <A>(write: Effect.Effect<A, StoreError>): Effect.Effect<A, StoreError> =>
+          write.pipe(
+            Effect.tapError((e) => (guard !== null && isDatabaseUnavailable(e) ? Effect.sync(() => guard.reset()) : Effect.void)),
+            Effect.retry({ times: STORE_RETRIES }),
+          );
 
         /**
          * Stores what an analysis came to. A run that fails with an error keeps its start counted (failAnalysis); after
@@ -529,7 +537,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
         const settleGone = (job: AnalysisJob, unscorable: Unscorable): Effect.Effect<void, StoreError> =>
           Effect.gen(function* () {
             // decided for no tarball: npm no longer lists one
-            yield* store.setUnscorable({ name: job.name, version: job.version, unscorable, digest: null, at: yield* clock.now });
+            yield* durable(store.setUnscorable({ name: job.name, version: job.version, unscorable, digest: null, at: yield* clock.now }));
           });
 
         /**
@@ -566,7 +574,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
             return yield* runStarted(job, begun, now).pipe(
               Effect.catchTag("StoreError", (e) =>
                 Effect.logWarning("analysis run lost its store", { name: job.name, version: job.version, operation: e.operation }).pipe(
-                  Effect.andThen(durable(store.failFetch({ name: job.name, version: job.version, errorClass: `store unavailable (${e.operation})`, now, runMs: RUN_WINDOW_MS }))),
+                  Effect.andThen(durable(store.failFetch({ name: job.name, version: job.version, start: begun.starts, errorClass: `store unavailable (${e.operation})`, now, runMs: RUN_WINDOW_MS }))),
                   Effect.as<JobOutcome>("retry"),
                   // the store is gone altogether: the start stays, and the sweep finds it once RUN_WINDOW_MS pass
                   Effect.catchTag("StoreError", () => Effect.fail(e)),
@@ -593,7 +601,7 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
               return "unscorable";
             }
 
-            const fetchFailed = (errorClass: string): Effect.Effect<JobOutcome, StoreError> => store.failFetch({ name: job.name, version: job.version, errorClass, now, runMs: RUN_WINDOW_MS }).pipe(Effect.as("retry"));
+            const fetchFailed = (errorClass: string): Effect.Effect<JobOutcome, StoreError> => durable(store.failFetch({ name: job.name, version: job.version, start: begun.starts, errorClass, now, runMs: RUN_WINDOW_MS })).pipe(Effect.as("retry"));
             // the job's own lease (worker.ts opens one per queue message, and one for the sweep that runs jobs itself)
             // whether this version already has an analysis is all the job reads of the scores (trimmed), never the
             // package's whole history of them (next: 61 analyses, 16 MB, on every delivery)

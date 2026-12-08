@@ -13,9 +13,11 @@ import { z } from "zod";
 import { Client } from "pg";
 import { SCORER } from "@apm/core";
 import { freshDatabase } from "../../../tests/acceptance/postgres.ts";
+import { startDatabaseLink } from "../../../tests/acceptance/db-link.ts";
 import { Analysis, BACKGROUND_PER_SWEEP, FETCH_GIVE_UP_MS, WORKER_CPU_MS, MAX_FAILED_RUNS, QUEUE_SEND_TIMEOUT_MS, MAX_FETCH_FAILURES, RECOVER_ACCEPTED_SHARE, RECOVER_PER_SWEEP, REQUEUE_AFTER_MS, RUN_WINDOW_MS, type AnalysisJob, type AnalysisQueue, type JobOutcome } from "../src/analysis.ts";
 import { Clock } from "../src/clock.ts";
 import { Store, type VersionRecord } from "../src/db.ts";
+import { DatabaseUnavailable } from "../src/db-health.ts";
 import { StoreError } from "../src/errors.ts";
 import { Upstream, type Probe, type UpstreamPackage } from "../src/upstream.ts";
 import { MemoryPool, RequestMemory } from "../src/memory.ts";
@@ -744,6 +746,113 @@ describe("a run the store fails is the registry's failure, not the package's", (
       expect(second).toBe("stored");
       expect(await incompleteOf(sql, "lost-pkg")).toBe(false);
       expect(z.array(z.object({ starts: z.number(), fetch_failures: z.number() })).parse(await sql("SELECT starts, fetch_failures FROM analysis_outcomes WHERE package = 'lost-pkg'"))).toEqual([{ starts: 2, fetch_failures: 1 }]);
+    });
+  }, 120_000);
+
+  test("an idle database connection closed mid-analysis is replaced on a new connection, and the full analysis is stored", async () => {
+    await withRig(async (db, sql) => {
+      const link = await startDatabaseLink(db.url);
+
+      try {
+        const up = upstreamStub(["idle-drop-pkg"]);
+
+        // wrap tarball() so the idle Hyperdrive/Postgres TCP connection is dropped while the tarball is fetched,
+        // reproducing the production conns.lost -> DatabaseUnavailable failure before setUpstreamAnalysis
+        const droppingUpstream = Layer.effect(
+          Upstream,
+          Effect.gen(function* () {
+            const real = yield* Upstream;
+
+            return Upstream.of({
+              ...real,
+              tarball: (pkg, version) =>
+                Effect.gen(function* () {
+                  link.set("refuse");
+                  yield* Effect.promise(() => Bun.sleep(50));
+                  link.set("up");
+
+                  return yield* real.tarball(pkg, version);
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(up.layer));
+
+        const outcome = await Effect.runPromise(
+          Effect.flatMap(Analysis, (a) => a.runJob({ name: "idle-drop-pkg", version: "1.0.0" })).pipe(
+            Effect.provide(layerFor({ url: link.url, now: T0, upstream: droppingUpstream, queue: null })),
+            Effect.scoped,
+          ),
+        );
+
+        expect(outcome).toBe("stored");
+        expect(link.accepted()).toBeGreaterThanOrEqual(2);
+        expect(await incompleteOf(sql, "idle-drop-pkg")).toBe(false);
+      } finally {
+        await link.stop();
+      }
+    });
+  }, 120_000);
+
+  test("retrying failFetch after a committed reply loss counts one failure, not two, so a recovered upstream is still scored", async () => {
+    await withRig(async (db, sql) => {
+      const prior = MAX_FETCH_FAILURES - 2;
+      const job = { name: "reply-drop-pkg", version: "1.0.0" };
+
+      await sql(
+        `INSERT INTO analysis_outcomes (package, version, scorer, starts, started_at, fetch_failures, fetch_failed_since, reported_start)
+         VALUES ($1, $2, $3, $4, $5, $4, $6, $4)`,
+        [job.name, job.version, SCORER, prior, T0 - RUN_WINDOW_MS - 1_000, T0 - FETCH_GIVE_UP_MS - 1_000],
+      );
+
+      const up = upstreamStub([job.name]);
+
+      const unreachableUpstream = Layer.effect(
+        Upstream,
+        Effect.map(Upstream, (real) => Upstream.of({ ...real, probeFor: () => Effect.succeed({ kind: "unknown" }) })),
+      ).pipe(Layer.provide(up.layer));
+
+      // Simulate a lost TCP reply right after PostgreSQL commits the first failFetch UPDATE: durable() retries failFetch.
+      let droppedReplies = 1;
+
+      const replyDroppingStore = Layer.effect(
+        Store,
+        Effect.gen(function* () {
+          const real = yield* Store;
+
+          return Store.of({
+            ...real,
+            failFetch: (input) =>
+              Effect.gen(function* () {
+                const count = yield* real.failFetch(input);
+
+                if (droppedReplies > 0) {
+                  droppedReplies--;
+
+                  return yield* Effect.fail(new StoreError({ operation: "failFetch", cause: new DatabaseUnavailable({ reason: "reply lost after commit", cause: null }) }));
+                }
+
+                return count;
+              }),
+          });
+        }),
+      );
+
+      const base = Layer.mergeAll(Layer.provideMerge(replyDroppingStore, Store.postgres(db.url)), unreachableUpstream, Clock.fixed({ now: T0, wallNow: T0 }), RequestMemory.layer(POOL));
+      const ninth = await Effect.runPromise(Effect.flatMap(Analysis, (a) => a.runJob(job)).pipe(Effect.provide(Layer.provideMerge(Analysis.layer(null), base)), Effect.scoped));
+
+      expect(ninth).toBe("retry");
+      expect(droppedReplies).toBe(0);
+      expect(z.array(z.object({ starts: z.number(), fetch_failures: z.number() })).parse(await sql("SELECT starts, fetch_failures FROM analysis_outcomes WHERE package = $1", [job.name]))).toEqual([
+        { starts: prior + 1, fetch_failures: prior + 1 },
+      ]);
+
+      // Upstream recovers for the next delivery: it must score and store, not settle as unavailable.
+      const tenth = await Effect.runPromise(
+        Effect.flatMap(Analysis, (a) => a.runJob(job)).pipe(Effect.provide(layerFor({ url: db.url, now: T0 + 30_000, upstream: up.layer, queue: null })), Effect.scoped),
+      );
+
+      expect(tenth).toBe("stored");
+      expect(await incompleteOf(sql, job.name)).toBe(false);
     });
   }, 120_000);
 });
