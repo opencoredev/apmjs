@@ -1,7 +1,7 @@
 // The registry Worker: a thin fetch handler over the Effect program, the analysis queue consumer and the cron
 // that writes down time-based state changes. Services are built per request from the Worker's bindings.
 import { createHash, timingSafeEqual } from "node:crypto";
-import { Cause, Effect, Exit, Layer } from "effect";
+import { Cause, Effect, Exit, Layer, type Scope } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { z } from "zod";
 import { Analysis, RUN_WINDOW_MS, type AnalysisJob } from "./analysis.ts";
@@ -22,18 +22,18 @@ import { HEALTH_PATH, healthResponse, QUEUE_PROBE_KEY, QueueProbe } from "./heal
 import { Clock } from "./clock.ts";
 import { RegistryConfig, type RegistrySettings } from "./config.ts";
 import { Store, type StoreFault } from "./db.ts";
-import type { HttpFailure, InfraError, StoreError } from "./errors.ts";
+import { StoreError, type HttpFailure, type InfraError } from "./errors.ts";
 import { fail, failureResponse, routePath, withPrivacyHeaders, withServerTiming, withSlash } from "./http.ts";
 import { ChoicesWriter, dropStaleChoices } from "./kept-choices.ts";
 import { route } from "./router.ts";
 import { admitResolve, carriesCredentials, countsLate, ResolveLimit, type RateLimiter, type ResolveCount } from "./resolve-limit.ts";
 import { routeLabel, type RouteLabel } from "./routes.ts";
-import { ISOLATE_POOL, RequestMemory } from "./memory.ts";
+import { ISOLATE_POOL, RequestMemory, type BackgroundLease } from "./memory.ts";
 import { legacyAuthRefusal } from "./startup.ts";
 import { ReleaseHooks } from "./hooks.ts";
 import { considerUpstream, REVIEW_DEFAULTS, ReviewConfig, reviewLocalCommit, type ReviewSettings } from "./review.ts";
 import { Timing, type TimingApi, type TimingDetail } from "./timing.ts";
-import { Upstream } from "./upstream.ts";
+import { Upstream, type UpstreamPackage } from "./upstream.ts";
 import { osvFeed } from "./osv.ts";
 
 const Method = z.instanceof(Function);
@@ -197,10 +197,141 @@ function reviewSettings(env: WorkerEnv): ReviewSettings | null {
 /** Hands work to the runtime to finish after the response (ExecutionContext.waitUntil), or null outside a request. */
 export type Background = ((work: Promise<void>) => void) | null;
 
+type PendingReview = {
+  readonly pkg: UpstreamPackage;
+  readonly held: BackgroundLease;
+  readonly onAbort: () => void;
+};
+
+/**
+ * Serializes upstream AI review checks for one request and defers them until the request scope closes,
+ * sharing one database connection across all packages fetched by that request. Running one `Store.postgres`
+ * connection per fetched package concurrently mid-resolve collided with `PROBE_CONCURRENCY` (6) against
+ * Workers' 6-connection limit and tripped `StatementTimeout` across every package in the batch.
+ */
+export function upstreamReviewBatch<R, E>(input: {
+  readonly background: Background;
+  readonly services: Layer.Layer<R, E>;
+  readonly consider: (pkg: UpstreamPackage) => Effect.Effect<void, unknown, R>;
+  readonly onFailure: (name: string | null, cause: Cause.Cause<unknown>) => void;
+}): Effect.Effect<ReleaseHooks["Service"]["upstreamFetched"], never, Scope.Scope> {
+  return Effect.gen(function* () {
+    const pending: PendingReview[] = [];
+    let scopeClosed = false;
+    let draining = false;
+
+    const releasePending = (): void => {
+      while (pending.length > 0) {
+        const item = pending.shift();
+
+        if (!item) break;
+        item.held.signal.removeEventListener("abort", item.onAbort);
+        item.held.release();
+      }
+    };
+
+    const drain = async (): Promise<void> => {
+      if (draining || pending.length === 0) return;
+      draining = true;
+
+      try {
+        const exit = await Effect.runPromiseExit(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const reviewContext = yield* Layer.build(input.services);
+
+              while (pending.length > 0) {
+                const item = pending.shift();
+
+                if (!item) break;
+                item.held.signal.removeEventListener("abort", item.onAbort);
+
+                if (item.held.signal.aborted) {
+                  item.held.release();
+                  continue;
+                }
+
+                try {
+                  const itemExit = yield* Effect.promise(() =>
+                    Effect.runPromiseExit(input.consider(item.pkg).pipe(Effect.provide(reviewContext)), { signal: item.held.signal }),
+                  );
+
+                  if (Exit.isFailure(itemExit)) {
+                    if (!item.held.signal.aborted) input.onFailure(item.pkg.name, itemExit.cause);
+                    const err = Cause.squash(itemExit.cause);
+
+                    // Once the shared connection's guard marks the database unavailable, remaining items would only fail fast with duplicate logs.
+                    if (err instanceof StoreError && isDatabaseUnavailable(err)) {
+                      releasePending();
+                      break;
+                    }
+                  }
+                } finally {
+                  item.held.release();
+                }
+              }
+            }),
+          ),
+        );
+
+        if (Exit.isFailure(exit)) {
+          input.onFailure(null, exit.cause);
+          releasePending();
+        }
+      } finally {
+        draining = false;
+
+        if (pending.length > 0 && input.background !== null) {
+          input.background(drain());
+        }
+      }
+    };
+
+    const scheduleDrain = (): void => {
+      if (input.background === null || draining || pending.length === 0) return;
+      input.background(drain());
+    };
+
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        scopeClosed = true;
+        scheduleDrain();
+      }),
+    );
+
+    return (pkg: UpstreamPackage, held: BackgroundLease) =>
+      Effect.sync(() => {
+        if (input.background === null || held.signal.aborted) {
+          held.release();
+
+          return;
+        }
+
+        const item: PendingReview = {
+          pkg,
+          held,
+          onAbort: () => {
+            const idx = pending.indexOf(item);
+
+            if (idx === -1) return;
+            pending.splice(idx, 1);
+            held.release();
+          },
+        };
+
+        held.signal.addEventListener("abort", item.onAbort, { once: true });
+        pending.push(item);
+
+        if (scopeClosed) scheduleDrain();
+      });
+  });
+}
+
 /**
  * The AI review's listeners, when it is on. A commit is queued for review inline, on the request's connection,
- * once the publish transaction is over. An upstream packument is considered after the response, on its own
- * connection: the request's connection closes with the request.
+ * once the publish transaction is over. Upstream packuments fetched during the request are considered after the
+ * response, sequentially on a single fresh connection so a resolve walk does not open one connection per package
+ * while npm fetches are still in flight.
  */
 function reviewHooks(env: WorkerEnv, review: ReviewSettings, clock: Layer.Layer<Clock>, background: Background) {
   const fresh = Layer.mergeAll(Store.postgres(env.HYPERDRIVE.connectionString), clock, Layer.succeed(ReviewConfig, review));
@@ -210,30 +341,20 @@ function reviewHooks(env: WorkerEnv, review: ReviewSettings, clock: Layer.Layer<
     Effect.gen(function* () {
       const context = yield* Effect.context<Store | SqlClient.SqlClient | Clock | ReviewConfig>();
 
+      const upstreamFetched = yield* upstreamReviewBatch({
+        background,
+        services: fresh,
+        consider: considerUpstream,
+        onFailure: (name, cause) => logFailure("review", name === null ? {} : { name }, Cause.pretty(cause)),
+      });
+
       return ReleaseHooks.of({
         afterCommit: (v) =>
           reviewLocalCommit(v).pipe(
             Effect.provide(context),
             Effect.catch((e) => Effect.sync(() => logFailure("review", { name: v.name, version: v.version }, String(e.cause)))),
           ),
-        upstreamFetched: (pkg, held) =>
-          Effect.sync(() => {
-            if (background === null) {
-              held.release();
-
-              return;
-            }
-
-            background(
-              // interrupted at the lease's deadline: the run settles once its finalizers have, and only then is the
-              // package given back to the isolate's memory pool
-              Effect.runPromiseExit(considerUpstream(pkg).pipe(Effect.provide(fresh), Effect.scoped), { signal: held.signal })
-                .then((exit) => {
-                  if (Exit.isFailure(exit)) logFailure("review", { name: pkg.name }, Cause.pretty(exit.cause));
-                })
-                .finally(() => held.release()),
-            );
-          }),
+        upstreamFetched,
       });
     }),
   );

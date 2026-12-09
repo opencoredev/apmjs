@@ -6,7 +6,7 @@ import { Coverage, OmittedFolder } from "./coverage";
 import { encodeName, excerptApiPath, fileApiPath, packageApiPath, readmeApiPath, REGISTRY } from "./registry-url";
 import { ExcerptAnswer } from "./file-excerpt";
 import { POLICIES, type CachePolicy } from "./edge-cache";
-import { fetchCachedJson, fetchJson, FILE_TIMEOUT_MS, logUnavailable, type Fetched, type FetchJsonOptions } from "./registry-fetch";
+import { fetchCachedJson, fetchJson, fetchJsonDetail, FILE_TIMEOUT_MS, logUnavailable, type Fetched, type FetchJsonOptions } from "./registry-fetch";
 import { requestScope } from "./registry-transport";
 import { NAME_PART_SCHEMAS, type NamePart, type NamePartAnswer, type SearchAnswer, type SearchHit } from "./search-schema";
 import { ReviewAnswer } from "./review-schema";
@@ -254,9 +254,33 @@ const VersionScore = z.object({ version: z.string(), score: z.number(), grade: z
 
 export type VersionScore = z.infer<typeof VersionScore>;
 
+const PendingScore = z.object({ pending: z.literal(true) });
+const UnscorableScore = z.object({ unscorable: VersionUnscorable });
+
+/** Whether a non-2xx score response is a documented non-outage answer (queued 503 or unscorable 422). */
+function isExpectedScoreStatus(status: number, body: string | null): boolean {
+  if (body === null || (status !== 503 && status !== 422)) return false;
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+
+  return status === 503 ? PendingScore.safeParse(parsed).success : UnscorableScore.safeParse(parsed).success;
+}
+
 /** One version's full score, for a version other than latest, read from the registry on every view (its evidence quotes the package). */
-export const getVersionScore = (name: string, version: string): Promise<Fetched<VersionScore>> =>
-  getJson(`-/apm/v1/score/${encodeName(name)}/${encodeURIComponent(version)}`, VersionScore);
+export async function getVersionScore(name: string, version: string): Promise<Fetched<VersionScore>> {
+  const path = `-/apm/v1/score/${encodeName(name)}/${encodeURIComponent(version)}`;
+  const { result, errorBody } = await fetchJsonDetail({ url: `${REGISTRY}${path}`, schema: VersionScore });
+
+  // a queued version (503 pending: true) and an unscorable one (422 unscorable) are normal score answers, not outages
+  if (result.kind === "unavailable" && !(result.reason.kind === "status" && isExpectedScoreStatus(result.reason.status, errorBody))) logUnavailable(path, result.reason);
+
+  return result;
+}
 
 const FileHead = { name: z.string(), version: z.string(), path: z.string(), size: z.number() };
 
@@ -276,7 +300,8 @@ export async function getFile(input: { name: string; version: string; path: stri
   const path = fileApiPath(input);
   const result = await fetchJson({ url: `${REGISTRY}${path}`, schema: FileAnswer, maxBytes: FILE_MAX_BYTES, timeoutMs: FILE_TIMEOUT_MS });
 
-  if (result.kind === "unavailable") logUnavailable(path.split("?")[0] ?? path, result.reason);
+  // an oversized file/tarball (413) is a documented limit, not a registry outage
+  if (result.kind === "unavailable" && !(result.reason.kind === "status" && result.reason.status === 413)) logUnavailable(path.split("?")[0] ?? path, result.reason);
 
   return result;
 }
@@ -286,8 +311,10 @@ export async function getExcerpt(input: { name: string; version: string; path: s
   const path = excerptApiPath(input);
   const result = await fetchJson({ url: `${REGISTRY}${path}`, schema: ExcerptAnswer, timeoutMs: FILE_TIMEOUT_MS });
 
-  // a line past the end (416) and a revoked version (410) are answers the view explains, not outages
-  if (result.kind === "unavailable" && !(result.reason.kind === "status" && (result.reason.status === 416 || result.reason.status === 410))) logUnavailable(path.split("?")[0] ?? path, result.reason);
+  // a line past the end (416), a revoked version (410), and a file too large to stream (413) are answers the view explains, not outages
+  if (result.kind === "unavailable" && !(result.reason.kind === "status" && (result.reason.status === 416 || result.reason.status === 410 || result.reason.status === 413))) {
+    logUnavailable(path.split("?")[0] ?? path, result.reason);
+  }
 
   return result;
 }

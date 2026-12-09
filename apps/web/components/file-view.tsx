@@ -94,7 +94,13 @@ async function LargeFile({ file, line }: { file: Extract<FileAnswer, { kind: "to
   if (pastEnd) got = await getExcerpt({ ...target, ...openingWindow(null) });
   const why = `This file is ${formatSize(file.size)}, over the ${formatSize(file.limit)} the full view shows, so apm shows ${line !== null && !pastEnd ? "the lines around the cited one" : "it in parts"}. Lines longer than 4 kB are cut.`;
 
-  if (got.kind !== "ok") return <Notice>This file is {formatSize(file.size)} and its lines couldn&apos;t be read just now. Reload to try again.</Notice>;
+  if (got.kind !== "ok") {
+    if (got.kind === "unavailable" && got.reason.kind === "status" && got.reason.status === 413) {
+      return <Notice>This file is {formatSize(file.size)}, which is larger than apm can read from this tarball.</Notice>;
+    }
+
+    return <Notice>This file is {formatSize(file.size)} and its lines couldn&apos;t be read just now. Reload to try again.</Notice>;
+  }
 
   if (got.value.kind === "binary") return binaryNotice(file.size);
 
@@ -132,10 +138,17 @@ export async function FileView({ name, version, path, line }: Target & { line: n
   if (got.kind === "unavailable") {
     const status = got.reason.kind === "status" ? got.reason.status : null;
 
-    if (status === 410 || status === 422) {
+    if (status === 410 || status === 413 || status === 422) {
+      const message =
+        status === 410
+          ? "This version was revoked, so apm doesn't show its files."
+          : status === 413
+            ? "apm can't show this file: it is larger than apm can read from this tarball."
+            : "apm can't show this file: its path appears more than once in the tarball, or the tarball can't be read.";
+
       return (
         <FileShell name={name} version={version} path={path} meta={null}>
-          <Notice>{status === 410 ? "This version was revoked, so apm doesn't show its files." : "apm can't show this file: its path appears more than once in the tarball, or the tarball can't be read."}</Notice>
+          <Notice>{message}</Notice>
         </FileShell>
       );
     }

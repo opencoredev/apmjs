@@ -13,6 +13,12 @@ export const FILE_TIMEOUT_MS = 20_000;
 /** Largest registry response the site will buffer and parse. */
 export const MAX_REGISTRY_BODY_BYTES = 5 * 1024 * 1024;
 
+/**
+ * Largest non-2xx error body to drain to completion instead of cancelling. Draining small JSON errors lets Cloudflare
+ * Service Binding calls finish cleanly instead of aborting the callee stream with "Network connection lost.".
+ */
+export const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
 export type Unavailable =
   | { kind: "status"; status: number }
   | { kind: "timeout" }
@@ -100,8 +106,8 @@ export function isSourceFree(url: string): boolean {
   return SOURCE_FREE.some((p) => p.test(pathname));
 }
 
-/** One read of the registry: the parsed value, or why there is none, and the body to cache when it was a 2xx. */
-type Loaded<T> = { result: Fetched<T>; body: string | null };
+/** One read of the registry: the parsed value, the 2xx body to cache, and any small drained non-2xx body. */
+type Loaded<T> = { result: Fetched<T>; body: string | null; errorBody: string | null };
 
 /** Parses a registry body with `schema`. */
 function parseBody<T>(text: string, schema: z.ZodType<T>): Fetched<T> {
@@ -136,19 +142,23 @@ async function load<T>(opts: FetchJsonOptions<T>): Promise<Loaded<T>> {
     const kind = classifyStatus(res.status);
 
     if (kind !== "ok") {
-      await res.body?.cancel();
+      const drained = await readCappedText(res, MAX_ERROR_BODY_BYTES).catch(() => null);
 
-      return { result: kind === "missing" ? { kind: "missing" } : { kind: "unavailable", reason: { kind: "status", status: res.status } }, body: null };
+      return {
+        result: kind === "missing" ? { kind: "missing" } : { kind: "unavailable", reason: { kind: "status", status: res.status } },
+        body: null,
+        errorBody: drained?.kind === "ok" ? drained.text : null,
+      };
     }
 
     const body = await readCappedText(res, opts.maxBytes ?? MAX_REGISTRY_BODY_BYTES);
 
-    if (body.kind === "too-large") return { result: { kind: "unavailable", reason: body }, body: null };
+    if (body.kind === "too-large") return { result: { kind: "unavailable", reason: body }, body: null, errorBody: null };
     const result = parseBody(body.text, opts.schema);
 
-    return { result, body: result.kind === "ok" ? body.text : null };
+    return { result, body: result.kind === "ok" ? body.text : null, errorBody: null };
   } catch (error) {
-    return { result: unreachable(error instanceof Error ? error : null), body: null };
+    return { result: unreachable(error instanceof Error ? error : null), body: null, errorBody: null };
   }
 }
 
@@ -193,6 +203,16 @@ export async function headStatus(input: { url: string; signal?: AbortSignal; tim
 /** GET `url`, read at most `maxBytes`, and parse the body with `schema`, from the registry every time. Never throws. */
 export async function fetchJson<T>(opts: FetchJsonOptions<T>): Promise<Fetched<T>> {
   return (await load(opts)).result;
+}
+
+/**
+ * Like fetchJson, also returning any small drained non-2xx body (up to MAX_ERROR_BODY_BYTES) so callers can tell
+ * documented non-2xx answers (like a queued score's 503 pending: true) apart from outages.
+ */
+export async function fetchJsonDetail<T>(opts: FetchJsonOptions<T>): Promise<{ result: Fetched<T>; errorBody: string | null }> {
+  const loaded = await load(opts);
+
+  return { result: loaded.result, errorBody: loaded.errorBody };
 }
 
 /**

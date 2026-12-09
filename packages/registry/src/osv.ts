@@ -51,8 +51,8 @@ const MAX_CACHED = 20_000;
 /** OSV's limit on one batch query. */
 export const OSV_BATCH = 1000;
 
-/** What one request may spend waiting on OSV, all its lookups together. */
-export const REQUEST_BUDGET_MS = 3_000;
+/** What one request may spend waiting on OSV, all its lookups together (absorbs api.osv.dev 3-4s tail spikes). */
+export const REQUEST_BUDGET_MS = 4_000;
 
 /** How long a name's advisories are kept (advisoriesFor). A version newly listed is withheld within this long. */
 export const NAME_FRESH_MS = 5 * 60_000;
