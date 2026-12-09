@@ -25,17 +25,23 @@ export function getCloudflareContext() {
   writeFileSync(
     join(dir, "entry.ts"),
     `import { als } from "./opennext";
-import { getVersionScore } from ${JSON.stringify(join(import.meta.dir, "registry"))};
+import { getExcerpt, getFile, getVersionScore } from ${JSON.stringify(join(import.meta.dir, "registry"))};
 export default {
   fetch(request, env, ctx) {
     return als.run({ env, ctx }, async () => {
       const url = new URL(request.url);
+      const op = url.searchParams.get("op") ?? "score";
       const version = url.searchParams.get("v") ?? "1.0.0";
       const errors = [];
       const origError = console.error;
       console.error = (...args) => errors.push(args.join(" "));
       try {
-        const result = await getVersionScore("rescript", version);
+        const result =
+          op === "excerpt"
+            ? await getExcerpt({ name: "@oven/bun-linux-aarch64", version, path: "bin/bun", line: 1, context: 20 })
+            : op === "file"
+              ? await getFile({ name: "@oven/bun-linux-aarch64", version, path: "bin/bun" })
+              : await getVersionScore("rescript", version);
         return Response.json({ result, errors });
       } finally {
         console.error = origError;
@@ -87,6 +93,7 @@ export default {
     if (path === "/_stats") return Response.json({ cancelled });
     if (path.endsWith("/pending")) return streamedJson({ error: "This version is not scored yet.", pending: true }, 503);
     if (path.endsWith("/unscorable")) return streamedJson({ error: "Too large.", unscorable: { reason: "too-large", text: "too large" } }, 422);
+    if (path.endsWith("/too-large")) return streamedJson({ error: "bin/bun is 90.0 MB; from a tarball this large apm reads at most 8 MiB of one file." }, 413);
     if (path.endsWith("/outage")) return streamedJson({ error: "The database is unavailable." }, 503);
     return streamedJson({ error: "Not found" }, 404);
   },
@@ -130,6 +137,22 @@ describe("getVersionScore over Service Binding in workerd", () => {
     expect(outageBody).toEqual({
       result: { kind: "unavailable", reason: { kind: "status", status: 503 } },
       errors: [JSON.stringify({ event: "registry_unavailable", path: "-/apm/v1/score/rescript/outage", reason: { kind: "status", status: 503 }, detail: "answered 503" })],
+    });
+
+    const excerpt413Res = await mf.dispatchFetch("https://site.test/?op=excerpt&v=too-large");
+    const excerpt413Body = await excerpt413Res.json();
+
+    expect(excerpt413Body).toEqual({
+      result: { kind: "unavailable", reason: { kind: "status", status: 413 } },
+      errors: [],
+    });
+
+    const file413Res = await mf.dispatchFetch("https://site.test/?op=file&v=too-large");
+    const file413Body = await file413Res.json();
+
+    expect(file413Body).toEqual({
+      result: { kind: "unavailable", reason: { kind: "status", status: 413 } },
+      errors: [],
     });
 
     const registryWorker = await mf.getWorker("registry");

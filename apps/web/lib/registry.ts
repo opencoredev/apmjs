@@ -300,7 +300,8 @@ export async function getFile(input: { name: string; version: string; path: stri
   const path = fileApiPath(input);
   const result = await fetchJson({ url: `${REGISTRY}${path}`, schema: FileAnswer, maxBytes: FILE_MAX_BYTES, timeoutMs: FILE_TIMEOUT_MS });
 
-  if (result.kind === "unavailable") logUnavailable(path.split("?")[0] ?? path, result.reason);
+  // an oversized file/tarball (413) is a documented limit, not a registry outage
+  if (result.kind === "unavailable" && !(result.reason.kind === "status" && result.reason.status === 413)) logUnavailable(path.split("?")[0] ?? path, result.reason);
 
   return result;
 }
@@ -310,8 +311,10 @@ export async function getExcerpt(input: { name: string; version: string; path: s
   const path = excerptApiPath(input);
   const result = await fetchJson({ url: `${REGISTRY}${path}`, schema: ExcerptAnswer, timeoutMs: FILE_TIMEOUT_MS });
 
-  // a line past the end (416) and a revoked version (410) are answers the view explains, not outages
-  if (result.kind === "unavailable" && !(result.reason.kind === "status" && (result.reason.status === 416 || result.reason.status === 410))) logUnavailable(path.split("?")[0] ?? path, result.reason);
+  // a line past the end (416), a revoked version (410), and a file too large to stream (413) are answers the view explains, not outages
+  if (result.kind === "unavailable" && !(result.reason.kind === "status" && (result.reason.status === 416 || result.reason.status === 410 || result.reason.status === 413))) {
+    logUnavailable(path.split("?")[0] ?? path, result.reason);
+  }
 
   return result;
 }
