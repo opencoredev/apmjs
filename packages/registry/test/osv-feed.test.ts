@@ -430,4 +430,108 @@ describe("osvFeed", () => {
       else Reflect.deleteProperty(globalThis, "caches");
     }
   });
+
+  test("stalled DC cache reads trip a per-request latch at concurrency <= 2 and never starve live OSV under a 6-connection limit", async () => {
+    const root = `${osvServer.url.href}${crypto.randomUUID()}/`;
+    const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, "caches");
+    let openConnections = 0;
+    let cacheMatchCalls = 0;
+    let cachePutCalls = 0;
+    const MAX_WORKER_CONNECTIONS = 6;
+
+    const stalledCache = {
+      match: (): Promise<Response | undefined> => {
+        cacheMatchCalls++;
+        openConnections++;
+
+        return new Promise<Response | undefined>(() => {
+          // intentionally stalled past SHARED_MS
+        });
+      },
+      put: async (): Promise<void> => {
+        cachePutCalls++;
+      },
+    };
+
+    const limitedFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      if (openConnections >= MAX_WORKER_CONNECTIONS) {
+        throw new Error("Simulated Workers 6-connection limit exhausted");
+      }
+
+      openConnections++;
+
+      try {
+        return await fetch(input, init);
+      } finally {
+        openConnections--;
+      }
+    }) as typeof fetch;
+
+    Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: { default: stalledCache } });
+
+    try {
+      const pkgs: PackageVersion[] = [
+        { name: "evil-root", version: "1.0.0" },
+        ...Array.from({ length: 19 }, (_, i) => ({ name: `plain-pkg-${i}`, version: "1.0.0" })),
+      ];
+
+      const got = await Effect.runPromise(
+        Effect.flatMap(KnownMalicious, (k) => k.lookup(pkgs)).pipe(Effect.provide(osvFeed(root, limitedFetch))),
+      );
+
+      expect(got).toEqual([{ name: "evil-root", version: "1.0.0", ids: ["MAL-2026-0001"] }]);
+      expect(cacheMatchCalls).toBeLessThanOrEqual(2);
+      expect(cachePutCalls).toBe(0);
+    } finally {
+      if (prevDescriptor !== undefined) Object.defineProperty(globalThis, "caches", prevDescriptor);
+      else Reflect.deleteProperty(globalThis, "caches");
+    }
+  });
+
+  test("per-request DC cache read/write allowance is shared across multiple lookup() calls", async () => {
+    const root = `${osvServer.url.href}${crypto.randomUUID()}/`;
+    const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, "caches");
+    let matchCalls = 0;
+    let putCalls = 0;
+
+    const countingCache = {
+      match: async (): Promise<Response | undefined> => {
+        matchCalls++;
+
+        return undefined;
+      },
+      put: async (): Promise<void> => {
+        putCalls++;
+      },
+    };
+
+    Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: { default: countingCache } });
+
+    try {
+      const pending: Promise<void>[] = [];
+
+      const bg = (work: Promise<void>) => {
+        pending.push(work);
+      };
+
+      const multiPage = Effect.gen(function* () {
+        const k = yield* KnownMalicious;
+
+        for (let page = 0; page < 5; page++) {
+          const batch = Array.from({ length: 20 }, (_, i) => ({ name: `paged-${page}-${i}`, version: "1.0.0" }));
+
+          yield* k.lookup(batch);
+        }
+      });
+
+      await Effect.runPromise(multiPage.pipe(Effect.provide(osvFeed(root, fetch, bg))));
+      await Promise.all(pending);
+
+      expect(matchCalls).toBe(64);
+      expect(putCalls).toBe(64);
+    } finally {
+      if (prevDescriptor !== undefined) Object.defineProperty(globalThis, "caches", prevDescriptor);
+      else Reflect.deleteProperty(globalThis, "caches");
+    }
+  });
 });

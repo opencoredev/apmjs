@@ -57,6 +57,12 @@ export const REQUEST_BUDGET_MS = 4_000;
 /** Cap per-request Cache API reads/writes for lookup() so large scan batches do not consume Worker subrequest limits. */
 const MAX_SHARED_LOOKUP = 64;
 
+/**
+ * Cap concurrent DC Cache API reads well below Workers' 6 simultaneous open connection limit so stalled cache reads
+ * can never starve the live OSV fallback.
+ */
+const SHARED_LOOKUP_CONCURRENCY = 2;
+
 /** How long a name's advisories are kept (advisoriesFor). A version newly listed is withheld within this long. */
 export const NAME_FRESH_MS = 5 * 60_000;
 
@@ -186,18 +192,27 @@ type LookupEntry = z.infer<typeof LookupEntry>;
 /** The data center's cache key for one name@version lookup answer. This host is never fetched; it only names the entry. */
 const sharedLookupKey = (key: string): Request => new Request(`https://osv-cache.apmjs.internal/v1-lookup/${encodeURIComponent(key)}`);
 
-/** The data center's copy of one name@version lookup answer, or null: none outside a Worker, a miss, a late or unreadable one. */
-async function sharedLookupRead(key: string): Promise<LookupEntry | null> {
-  if (typeof caches === "undefined") return null;
+type SharedLookupResult =
+  | { readonly kind: "hit"; readonly entry: LookupEntry }
+  | { readonly kind: "miss" }
+  | { readonly kind: "stalled" };
+
+/** The data center's copy of one name@version lookup answer: hit, miss, or stalled (timed out). */
+async function sharedLookupRead(key: string): Promise<SharedLookupResult> {
+  if (typeof caches === "undefined") return { kind: "miss" };
   const got = await matchWithin({ cache: caches.default, key: sharedLookupKey(key), ms: SHARED_MS, operation: "osv-lookup-copy" });
 
-  if (got.kind !== "hit") return null;
+  if (got.kind === "late") return { kind: "stalled" };
+
+  if (got.kind !== "hit") return { kind: "miss" };
   const body = await within(got.res.json(), SHARED_MS);
 
-  if (body.kind !== "done") return null;
+  if (body.kind === "late") return { kind: "stalled" };
+
+  if (body.kind !== "done") return { kind: "miss" };
   const parsed = LookupEntry.safeParse(body.value);
 
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? { kind: "hit", entry: parsed.data } : { kind: "miss" };
 }
 
 /** Gives the data center a copy of one name@version lookup answer after the response, in the request's waitUntil when it has one. */
@@ -283,6 +298,9 @@ export function osvFeed(baseUrl: string, fetcher: typeof fetch = fetch, backgrou
     /** Time this request has spent waiting on OSV, and whether it stopped asking (a failure). */
     let spentMs = 0;
     let stopped = false;
+    let sharedReadsLeft = MAX_SHARED_LOOKUP;
+    let sharedWritesLeft = MAX_SHARED_LOOKUP;
+    let sharedStalled = false;
     const cacheKey = (p: PackageVersion): string => `${baseUrl} ${keyOf(p)}`;
 
     /** Asks OSV at `path` (a POST of `body`, or a GET when it is null) within the request's budget and parses the answer with `schema`. */
@@ -481,23 +499,36 @@ export function osvFeed(baseUrl: string, fetcher: typeof fetch = fetch, backgrou
 
           const missing: PackageVersion[] = [];
 
-          if (isolateMissing.length > 0 && isolateMissing.length <= MAX_SHARED_LOOKUP && typeof caches !== "undefined") {
+          if (isolateMissing.length > 0 && !sharedStalled && sharedReadsLeft > 0 && typeof caches !== "undefined") {
+            const toCheck = isolateMissing.slice(0, sharedReadsLeft);
+            const skipped = isolateMissing.slice(toCheck.length);
+
             const sharedHits = yield* Effect.forEach(
-              isolateMissing,
-              (p) => Effect.promise(() => sharedLookupRead(cacheKey(p)).catch(() => null)),
-              { concurrency: 16 },
+              toCheck,
+              (p) =>
+                Effect.promise(async (): Promise<SharedLookupResult> => {
+                  if (sharedStalled || sharedReadsLeft <= 0) return { kind: "miss" };
+                  sharedReadsLeft--;
+                  const res = await sharedLookupRead(cacheKey(p)).catch((): SharedLookupResult => ({ kind: "miss" }));
+
+                  if (res.kind === "stalled") sharedStalled = true;
+
+                  return res;
+                }),
+              { concurrency: SHARED_LOOKUP_CONCURRENCY },
             );
 
-            isolateMissing.forEach((p, idx) => {
-              const entry = sharedHits[idx] ?? null;
+            toCheck.forEach((p, idx) => {
+              const res = sharedHits[idx];
 
-              if (entry !== null && entry.fetchedAt <= now && now - entry.fetchedAt < CACHE_MS) {
-                remember(cacheKey(p), entry.ids, entry.fetchedAt + CACHE_MS);
-                known.set(keyOf(p), entry.ids);
+              if (res?.kind === "hit" && res.entry.fetchedAt <= now && now - res.entry.fetchedAt < CACHE_MS) {
+                remember(cacheKey(p), res.entry.ids, res.entry.fetchedAt + CACHE_MS);
+                known.set(keyOf(p), res.entry.ids);
               } else {
                 missing.push(p);
               }
             });
+            missing.push(...skipped);
           } else {
             missing.push(...isolateMissing);
           }
@@ -513,8 +544,6 @@ export function osvFeed(baseUrl: string, fetcher: typeof fetch = fetch, backgrou
               break;
             }
 
-            const cacheInDc = chunk.length <= MAX_SHARED_LOOKUP;
-
             chunk.forEach((p, j) => {
               const ids = got.success[j];
 
@@ -523,7 +552,11 @@ export function osvFeed(baseUrl: string, fetcher: typeof fetch = fetch, backgrou
 
               remember(ck, ids, now + CACHE_MS);
 
-              if (cacheInDc) sharedLookupWrite(ck, { fetchedAt: now, ids }, background);
+              if (!sharedStalled && sharedWritesLeft > 0) {
+                sharedWritesLeft--;
+                sharedLookupWrite(ck, { fetchedAt: now, ids }, background);
+              }
+
               known.set(keyOf(p), ids);
             });
           }
