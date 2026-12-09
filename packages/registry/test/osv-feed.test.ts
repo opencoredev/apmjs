@@ -453,19 +453,22 @@ describe("osvFeed", () => {
       },
     };
 
-    const limitedFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (openConnections >= MAX_WORKER_CONNECTIONS) {
-        throw new Error("Simulated Workers 6-connection limit exhausted");
-      }
+    const limitedFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        if (openConnections >= MAX_WORKER_CONNECTIONS) {
+          throw new Error("Simulated Workers 6-connection limit exhausted");
+        }
 
-      openConnections++;
+        openConnections++;
 
-      try {
-        return await fetch(input, init);
-      } finally {
-        openConnections--;
-      }
-    }) as typeof fetch;
+        try {
+          return await fetch(input, init);
+        } finally {
+          openConnections--;
+        }
+      },
+      { preconnect: fetch.preconnect },
+    );
 
     Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: { default: stalledCache } });
 
