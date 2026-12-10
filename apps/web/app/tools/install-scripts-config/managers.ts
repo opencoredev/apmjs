@@ -51,11 +51,11 @@ export const MANAGERS: readonly Manager[] = [
   {
     id: "yarn",
     name: "Yarn (Berry)",
-    blockAll: { file: ".yarnrc.yml / CLI", key: "enableScripts: false (third-party) \u00b7 --mode=skip-build (all)" },
+    blockAll: { file: ".yarnrc.yml / CLI", key: "enableScripts: false (third-party) \u00b7 --mode=skip-build (Yarn 3+) / --skip-builds (Yarn 2)" },
     allowlist: { file: "package.json", key: "dependenciesMeta.<pkg>.built" },
     defaultBehavior: "enableScripts: false skips unapproved third-party build scripts; workspace scripts and built: true entries still run",
     source: { href: "https://yarnpkg.com/configuration/yarnrc", label: "Yarn yarnrc docs" },
-    note: "`enableScripts: false` in `.yarnrc.yml` stops unapproved third-party package scripts while workspace scripts and existing `dependenciesMeta.<pkg>.built: true` entries still run. To skip every build script in CI, including root, workspace and approved dependency hooks, pass `yarn install --immutable --mode=skip-build`. With `enableScripts: false`, `dependenciesMeta` in the root `package.json` acts as an allowlist: only packages with `built: true` run their build scripts. Yarn 1 (classic) does not read `.yarnrc.yml`; use `yarn install --frozen-lockfile --ignore-scripts` or `--ignore-scripts true` in `.yarnrc`.",
+    note: "`enableScripts: false` in `.yarnrc.yml` stops unapproved third-party package scripts while workspace scripts and existing `dependenciesMeta.<pkg>.built: true` entries still run. To skip every build script in CI, including root, workspace and approved dependency hooks, pass `yarn install --immutable --mode=skip-build` on Yarn 3+ (or `yarn install --immutable --skip-builds` on Yarn 2). With `enableScripts: false`, `dependenciesMeta` in the root `package.json` acts as an allowlist: only packages with `built: true` run their build scripts. Yarn 1 (classic) does not read `.yarnrc.yml`; use `yarn install --frozen-lockfile --ignore-scripts` or `--ignore-scripts true` in `.yarnrc`.",
   },
   {
     id: "bun",

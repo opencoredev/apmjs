@@ -115,7 +115,7 @@ export default function InstallScriptsConfig() {
             <thead className="border-b text-sm text-muted-foreground">
               <tr>
                 <th className="px-5 py-3 font-normal">Manager</th>
-                <th className="px-5 py-3 font-normal">Block all scripts</th>
+                <th className="px-5 py-3 font-normal">Block scripts</th>
                 <th className="px-5 py-3 font-normal">Per-package allowlist</th>
                 <th className="px-5 py-3 font-normal">Default behavior</th>
               </tr>

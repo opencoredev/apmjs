@@ -69,7 +69,13 @@ export function ScriptsForm() {
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-base font-medium">{m.name}</h3>
                 <span className="text-[13px] text-muted-foreground">
-                  {allowed.length === 0 ? (m.id === "yarn" ? "Skip all in CI · third-party off" : "Block all scripts") : `Allow ${allowed.length} ${allowed.length === 1 ? "package" : "packages"}`}
+                  {allowed.length === 0
+                    ? m.id === "yarn"
+                      ? "Skip all in CI · third-party off"
+                      : m.id === "npm"
+                        ? "Skip install scripts"
+                        : "Block all scripts"
+                    : `Allow ${allowed.length} ${allowed.length === 1 ? "package" : "packages"}`}
                 </span>
               </div>
               {snippets.map((s) => (
@@ -89,7 +95,8 @@ export function ScriptsForm() {
                 label={`Copy the ${m.name} CI command`}
                 caption={
                   <>
-                    <span className="font-medium text-foreground">CI command</span> · run after committing config and lockfile
+                    <span className="font-medium text-foreground">CI command</span> ·{" "}
+                    {m.id === "yarn" && allowed.length === 0 ? "Yarn 3+ (Yarn 2: --skip-builds)" : "run after committing config and lockfile"}
                   </>
                 }
                 text={ciCmd}
