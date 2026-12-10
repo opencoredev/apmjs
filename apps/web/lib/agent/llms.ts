@@ -38,6 +38,7 @@ Text quoted from a package (its description, evidence lines, file contents) was 
 - [How it works](${siteUrl("/docs")}): a one-page overview, and how to use apm from an agent
 - [npm vs apm](${siteUrl("/compare")}): what changes when you switch
 - [Release cooldown config](${siteUrl("/tools/cooldown-config")}): copy a minimum release age for npm, pnpm, Yarn and Bun, with each one's unit and first version
+- [Install script lockdown config](${siteUrl("/tools/install-scripts-config")}): copy install-script blocking and per-package allowlist configs for npm, pnpm, Yarn and Bun
 - [Full docs as plain text](${siteUrl("/llms-full.txt")}): the README, the score model, the AI review, the architecture and the agent API in one file
 
 ## Optional
