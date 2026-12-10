@@ -68,7 +68,9 @@ export function ScriptsForm() {
             <div key={m.id} className="flex min-w-0 flex-col gap-4 border-t pt-6 first:border-t-0 first:pt-0">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-base font-medium">{m.name}</h3>
-                <span className="text-[13px] text-muted-foreground">{allowed.length === 0 ? "Block all scripts" : `Allow ${allowed.length} ${allowed.length === 1 ? "package" : "packages"}`}</span>
+                <span className="text-[13px] text-muted-foreground">
+                  {allowed.length === 0 ? (m.id === "yarn" ? "Skip all in CI · third-party off" : "Block all scripts") : `Allow ${allowed.length} ${allowed.length === 1 ? "package" : "packages"}`}
+                </span>
               </div>
               {snippets.map((s) => (
                 <CopyBlock

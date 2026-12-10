@@ -14,14 +14,16 @@ describe("install-scripts-config managers", () => {
   });
 
   test("generates block-all configs and CI commands when allowlist is empty", () => {
-    expect(configFor("npm", [])).toEqual([{ file: ".npmrc", text: "ignore-scripts=true", hint: "every npm version" }]);
+    expect(configFor("npm", [])).toEqual([{ file: ".npmrc", text: "ignore-scripts=true", hint: "skips preinstall, install and postinstall" }]);
     expect(ciCommandFor("npm", [])).toBe("npm ci --ignore-scripts");
 
     expect(configFor("pnpm", [])).toEqual([{ file: "pnpm-workspace.yaml", text: "ignoreScripts: true", hint: "blocks all lifecycle scripts" }]);
     expect(ciCommandFor("pnpm", [])).toBe("pnpm install --frozen-lockfile --ignore-scripts");
 
-    expect(configFor("yarn", [])).toEqual([{ file: ".yarnrc.yml", text: "enableScripts: false", hint: "Yarn Berry (v2+)" }]);
-    expect(ciCommandFor("yarn", [])).toBe("yarn install --immutable");
+    expect(configFor("yarn", [])).toEqual([
+      { file: ".yarnrc.yml", text: "enableScripts: false", hint: "unapproved third-party scripts; workspaces and built: true still run" },
+    ]);
+    expect(ciCommandFor("yarn", [])).toBe("yarn install --immutable --mode=skip-build");
 
     expect(configFor("bun", [])).toEqual([
       { file: "bunfig.toml", text: "[install]\nignoreScripts = true", hint: "skips all scripts, root included" },

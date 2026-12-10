@@ -15,11 +15,11 @@ export const metadata = pageMetadata({ title: TITLE, description: DESCRIPTION, p
 const FAQ = [
   {
     q: "How do I stop npm install scripts from running malicious code?",
-    a: "Put `ignore-scripts=true` in `.npmrc` and pass `--ignore-scripts` in CI (`npm ci --ignore-scripts`) to disable lifecycle scripts across every npm version. On npm 11 and 12, if some dependencies need build steps, omit `ignore-scripts` and set `allowScripts` in `package.json` alongside `strict-allow-scripts=true` in `.npmrc`.",
+    a: "Put `ignore-scripts=true` in `.npmrc` and pass `--ignore-scripts` in CI (`npm ci --ignore-scripts`) to skip `preinstall`, `install` and `postinstall` hooks (npm 11 also skips `prepare` on registry installs; older npm and git dependencies can still run `prepare`). On npm 11.16.0+ and npm 12, if some dependencies need build steps, omit `ignore-scripts` and set `allowScripts` in `package.json` alongside `strict-allow-scripts=true` in `.npmrc`.",
   },
   {
     q: "How do I allow only specific packages like esbuild or sharp to run install scripts?",
-    a: "List only those packages in your manager\u2019s allowlist: `allowScripts` in `package.json` for npm 11 and 12, `allowBuilds` in `pnpm-workspace.yaml` for pnpm 10.26.0 and 11+, `dependenciesMeta` with `built: true` (plus `enableScripts: false`) for Yarn Berry, and `trustedDependencies` in `package.json` for Bun.",
+    a: "List only those packages in your manager\u2019s allowlist: `allowScripts` in `package.json` for npm 11.16.0+ and npm 12, `allowBuilds` in `pnpm-workspace.yaml` for pnpm 10.26.0 and 11+, `dependenciesMeta` with `built: true` (plus `enableScripts: false`) for Yarn Berry, and `trustedDependencies` in `package.json` for Bun.",
   },
   {
     q: "What replaced onlyBuiltDependencies in pnpm 11?",

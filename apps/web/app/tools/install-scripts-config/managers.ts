@@ -15,7 +15,7 @@ export type ConfigSnippet = {
 export type Manager = {
   readonly id: ManagerId;
   readonly name: string;
-  /** File and key that blocks every install script. */
+  /** File and key that blocks install scripts. */
   readonly blockAll: { readonly file: string; readonly key: string };
   /** File and key for a per-package allowlist. */
   readonly allowlist: { readonly file: string; readonly key: string };
@@ -34,10 +34,10 @@ export const MANAGERS: readonly Manager[] = [
     id: "npm",
     name: "npm",
     blockAll: { file: ".npmrc", key: "ignore-scripts=true" },
-    allowlist: { file: "package.json", key: "allowScripts" },
-    defaultBehavior: "npm 12 blocks unreviewed dependency scripts by default; npm 11 runs them with a notice unless strict-allow-scripts=true or ignore-scripts=true is set",
+    allowlist: { file: "package.json", key: "allowScripts (npm 11.16.0+ and 12)" },
+    defaultBehavior: "npm 12 blocks unreviewed dependency scripts by default; npm 11.16.0+ runs them with a notice unless strict-allow-scripts=true or ignore-scripts=true is set",
     source: { href: "https://docs.npmjs.com/cli/v12/using-npm/config", label: "npm config docs" },
-    note: "`ignore-scripts=true` works in every npm version and skips all lifecycle scripts (`preinstall`, `install`, `postinstall`, and `prepare` for non-registry packages); `npm run` and `npm test` still run their named script without `pre*` or `post*` hooks. For an allowlist on npm 11 and 12, put `allowScripts` in `package.json` (or run `npm approve-scripts <pkg>` to write version-pinned entries) and set `strict-allow-scripts=true` in `.npmrc` to fail on unreviewed scripts. Keep `ignore-scripts` unset when using `allowScripts`, because `ignore-scripts=true` overrides it.",
+    note: "`ignore-scripts=true` skips `preinstall`, `install` and `postinstall` hooks (npm 11 also skips `prepare` on registry installs; older npm and git dependencies can still run `prepare` when building or computing a lockfile). `npm run` and `npm test` still run their named script without `pre*` or `post*` hooks. For a per-package allowlist on npm 11.16.0+ and npm 12, put `allowScripts` in `package.json` (or run `npm approve-scripts <pkg>` to write version-pinned entries) and set `strict-allow-scripts=true` in `.npmrc` to fail on unreviewed scripts (npm 11.0\u201311.15 does not recognize `strict-allow-scripts`). Keep `ignore-scripts` unset when using `allowScripts`, because `ignore-scripts=true` overrides it.",
   },
   {
     id: "pnpm",
@@ -51,11 +51,11 @@ export const MANAGERS: readonly Manager[] = [
   {
     id: "yarn",
     name: "Yarn (Berry)",
-    blockAll: { file: ".yarnrc.yml", key: "enableScripts: false" },
+    blockAll: { file: ".yarnrc.yml / CLI", key: "enableScripts: false (third-party) \u00b7 --mode=skip-build (all)" },
     allowlist: { file: "package.json", key: "dependenciesMeta.<pkg>.built" },
-    defaultBehavior: "enableScripts: false blocks third-party build scripts; workspace scripts still run",
+    defaultBehavior: "enableScripts: false skips unapproved third-party build scripts; workspace scripts and built: true entries still run",
     source: { href: "https://yarnpkg.com/configuration/yarnrc", label: "Yarn yarnrc docs" },
-    note: "With `enableScripts: false` in `.yarnrc.yml`, `dependenciesMeta` in the root `package.json` acts as an allowlist: only packages with `built: true` run their build scripts (in a workspace, put `dependenciesMeta` in the root `package.json`). Yarn 1 (classic) does not read `.yarnrc.yml`; use `yarn install --frozen-lockfile --ignore-scripts` or `--ignore-scripts true` in `.yarnrc`.",
+    note: "`enableScripts: false` in `.yarnrc.yml` stops unapproved third-party package scripts while workspace scripts and existing `dependenciesMeta.<pkg>.built: true` entries still run. To skip every build script in CI, including root, workspace and approved dependency hooks, pass `yarn install --immutable --mode=skip-build`. With `enableScripts: false`, `dependenciesMeta` in the root `package.json` acts as an allowlist: only packages with `built: true` run their build scripts. Yarn 1 (classic) does not read `.yarnrc.yml`; use `yarn install --frozen-lockfile --ignore-scripts` or `--ignore-scripts true` in `.yarnrc`.",
   },
   {
     id: "bun",
@@ -92,11 +92,11 @@ export function configFor(id: ManagerId, allowed: readonly string[]): readonly C
   switch (id) {
     case "npm":
       if (names.length === 0) {
-        return [{ file: ".npmrc", text: "ignore-scripts=true", hint: "every npm version" }];
+        return [{ file: ".npmrc", text: "ignore-scripts=true", hint: "skips preinstall, install and postinstall" }];
       }
 
       return [
-        { file: ".npmrc", text: "strict-allow-scripts=true", hint: "npm 11 and 12; leave ignore-scripts unset" },
+        { file: ".npmrc", text: "strict-allow-scripts=true", hint: "npm 11.16.0+ and 12; leave ignore-scripts unset" },
         {
           file: "package.json",
           text: JSON.stringify({ allowScripts: Object.fromEntries(names.map((n) => [n, true])) }, null, 2),
@@ -119,7 +119,13 @@ export function configFor(id: ManagerId, allowed: readonly string[]): readonly C
 
     case "yarn":
       if (names.length === 0) {
-        return [{ file: ".yarnrc.yml", text: "enableScripts: false", hint: "Yarn Berry (v2+)" }];
+        return [
+          {
+            file: ".yarnrc.yml",
+            text: "enableScripts: false",
+            hint: "unapproved third-party scripts; workspaces and built: true still run",
+          },
+        ];
       }
 
       return [
@@ -165,7 +171,7 @@ export function ciCommandFor(id: ManagerId, allowed: readonly string[]): string 
     case "pnpm":
       return names.length === 0 ? "pnpm install --frozen-lockfile --ignore-scripts" : "pnpm install --frozen-lockfile";
     case "yarn":
-      return "yarn install --immutable";
+      return names.length === 0 ? "yarn install --immutable --mode=skip-build" : "yarn install --immutable";
     case "bun":
       return names.length === 0 ? "bun install --frozen-lockfile --ignore-scripts" : "bun install --frozen-lockfile";
     default: {
