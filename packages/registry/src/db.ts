@@ -1016,7 +1016,7 @@ const make = (faults: ReadonlySet<StoreFault>, guard: DatabaseGuard) => Effect.g
               UNION SELECT k.summary -> 'distTags' ->> t FROM kept_packages k, unnest(${tags}::text[]) AS t WHERE k.package = ${name}
             ),
             listed AS (
-              SELECT jsonb_array_elements(k.summary -> 'versions') ->> 'version' AS version FROM kept_packages k WHERE k.package = ${name} AND jsonb_typeof(k.summary -> 'versions') = 'array'
+              SELECT jsonb_array_elements(k.summary -> 'versions') ->> 'version' AS version FROM kept_packages k WHERE ${read} AND k.package = ${name} AND jsonb_typeof(k.summary -> 'versions') = 'array'
             )
             SELECT
               (SELECT to_jsonb(p) FROM p) AS pkg,
@@ -1025,7 +1025,7 @@ const make = (faults: ReadonlySet<StoreFault>, guard: DatabaseGuard) => Effect.g
               (SELECT coalesce(jsonb_agg(o."user" ORDER BY o."user"), '[]'::jsonb)
                  FROM owners o WHERE ${withVersions} AND o.package = ${name} AND EXISTS (SELECT 1 FROM p)) AS owners,
               (SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.dismissed_at, e.id), '[]'::jsonb)
-                 FROM evidence_dismissals e WHERE e.package = ${name} AND e.restored_at IS NULL) AS dismissals,
+                 FROM evidence_dismissals e WHERE (${withVersions} OR ${read}) AND e.package = ${name} AND e.restored_at IS NULL) AS dismissals,
               (SELECT jsonb_build_object('summary', k.summary, 'computed_at', k.computed_at)
                  FROM kept_packages k WHERE k.package = ${name} AND NOT EXISTS (SELECT 1 FROM p)) AS kept,
               (SELECT coalesce(jsonb_agg(jsonb_build_object('version', u.version, 'digest', u.digest,
