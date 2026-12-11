@@ -1379,6 +1379,10 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
             const probes = probeCacheFor(lease.pool, baseUrl, ttlMs);
             const flight = `${baseUrl} ${name}`;
             const coalesce = wholeSince !== null || ttlMs > 0;
+            // install reads bound single-flight wait to SINGLE_FLIGHT_WAIT_MS (3 s) and answer excess waiters with
+            // retryable 503s; page/API reads turn `unknown` into 404 on events/versions, so they wait for a live leader
+            // up to NPM_READ_TIMEOUT_MS (10 s) rather than failing valid 3-8 s packument reads early
+            const waitLimit = wholeSince !== null ? SINGLE_FLIGHT_WAIT_MS : NPM_READ_TIMEOUT_MS;
             let waited = 0;
             let joined: Flight | null = null;
 
@@ -1415,18 +1419,18 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
               if (out !== null) {
                 joined = out;
 
-                if (waited < SINGLE_FLIGHT_WAIT_MS) {
+                if (waited < waitLimit) {
                   yield* Effect.sleep(Duration.millis(SINGLE_FLIGHT_POLL_MS));
                   waited += SINGLE_FLIGHT_POLL_MS;
                   continue;
                 }
 
-                logStall("single-flight", SINGLE_FLIGHT_WAIT_MS);
+                logStall("single-flight", waitLimit);
                 timing?.add("flight-wait", waited);
 
-                // the leader is slow or stuck: one waiter reads npm itself, every later one is told to retry (a 503
-                // with Retry-After), so requests that pile up behind a stuck read never each read npm
-                if (out.extraTaken) return { kind: "unknown" as const };
+                // for install reads (wholeSince !== null), a slow or stuck leader lets one waiter read npm itself and
+                // tells the rest to retry (503 Retry-After); for page reads, waitLimit is already NPM_READ_TIMEOUT_MS
+                if (wholeSince === null || out.extraTaken) return { kind: "unknown" as const };
                 out.extraTaken = true;
 
                 return yield* npmListing({ name, lease, etag, wholeSince, t, readNow, probes });

@@ -20,8 +20,8 @@ const noBlobs = Layer.succeed(
   }),
 );
 
-/** Fake npm registry with a realistic latency window so concurrent requests overlap in flight. */
-function fakeNpm(etags: ReadonlyMap<string, string>) {
+/** Fake npm registry with configurable header or body latency so concurrent requests overlap in flight. */
+function fakeNpm(etags: ReadonlyMap<string, string>, bodyDelaysMs: ReadonlyMap<string, number> = new Map()) {
   const reads = new Map<string, number>();
 
   const server: Bun.Server<undefined> = Bun.serve({
@@ -36,15 +36,32 @@ function fakeNpm(etags: ReadonlyMap<string, string>) {
 
       if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag } });
 
-      return new Response(
-        JSON.stringify({
-          name,
-          "dist-tags": { latest: "1.0.0" },
-          versions: { "1.0.0": { name, version: "1.0.0", dist: { tarball: `${server.url.href}${name}/-/${name}-1.0.0.tgz`, shasum: "a".repeat(40) } } },
-          time: { "1.0.0": "2026-12-11T00:00:00.000Z" },
-        }),
-        { headers: { "content-type": "application/json", etag } },
-      );
+      const payload = JSON.stringify({
+        name,
+        "dist-tags": { latest: "1.0.0" },
+        versions: { "1.0.0": { name, version: "1.0.0", dist: { tarball: `${server.url.href}${name}/-/${name}-1.0.0.tgz`, shasum: "a".repeat(40) } } },
+        time: { "1.0.0": "2026-12-11T00:00:00.000Z" },
+      });
+
+      const bodyDelay = bodyDelaysMs.get(name) ?? 0;
+
+      if (bodyDelay > 0) {
+        const bytes = new TextEncoder().encode(payload);
+
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            // enqueue one byte first so Bun flushes response headers immediately, then stream the rest slowly
+            controller.enqueue(bytes.subarray(0, 1));
+            await Bun.sleep(bodyDelay);
+            controller.enqueue(bytes.subarray(1));
+            controller.close();
+          },
+        });
+
+        return new Response(body, { headers: { "content-type": "application/json", etag } });
+      }
+
+      return new Response(payload, { headers: { "content-type": "application/json", etag } });
     },
   });
 
@@ -63,7 +80,9 @@ beforeAll(async () => {
       ["burst-304", '"cur"'],
       ["burst-mixed", '"cur"'],
       ["burst-no-ttl", '"v1"'],
+      ["burst-slow-valid", '"slow-v1"'],
     ]),
+    new Map([["burst-slow-valid", 3_600]]),
   );
 });
 
@@ -202,4 +221,31 @@ describe("packument single-flight for concurrent page reads (listedOrSame)", () 
     expect(npm.reads.get("burst-no-ttl")).toBe(2);
     expect(results.map((r) => r.kind)).toEqual(["found", "found"]);
   });
+
+  test("five concurrent page reads wait past 3 s for a valid slow npm packument instead of returning unknown", async () => {
+    const layers = makeLayer(60_000);
+    const pool = new MemoryPool();
+
+    const one = () => {
+      const lease = pool.request();
+
+      return Effect.runPromise(
+        Effect.flatMap(Upstream, (up) => up.listingIfChanged("burst-slow-valid", lease, '"old"')).pipe(
+          Effect.ensuring(Effect.sync(() => lease.release())),
+          Effect.provide(layers),
+          Effect.scoped,
+        ),
+      );
+    };
+
+    const results = await Promise.all(Array.from({ length: 5 }, one));
+
+    expect(npm.reads.get("burst-slow-valid")).toBe(1);
+
+    for (const r of results) {
+      expect(r.kind).toBe("found");
+
+      if (r.kind === "found") expect(r.pkg.etag).toBe('"slow-v1"');
+    }
+  }, 15_000);
 });
