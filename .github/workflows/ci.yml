@@ -107,7 +107,7 @@ jobs:
 
   verify:
     name: Acceptance suite
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-large' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
