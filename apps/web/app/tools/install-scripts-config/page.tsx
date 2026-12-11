@@ -27,7 +27,7 @@ const FAQ = [
   },
   {
     q: "Does Bun run postinstall scripts by default?",
-    a: "Bun blocks arbitrary dependency lifecycle scripts by default, except for a built-in allowlist of popular npm packages. Setting `trustedDependencies` in `package.json` replaces that built-in list completely: `[]` blocks all dependency scripts, and a list allows only the packages you name.",
+    a: "Bun blocks arbitrary dependency lifecycle scripts by default, except for a built-in allowlist of popular npm packages. Setting `trustedDependencies` in `package.json` replaces that built-in list: on Bun 1.4.4+, `[]` blocks all dependency scripts (older Bun releases can re-enable default-trusted scripts on later installs, including `bun ci`, so use `[install] ignoreScripts = true` or `--ignore-scripts` there), and a list allows only the packages you name.",
   },
   {
     q: "Does blocking install scripts stop every malicious npm package?",

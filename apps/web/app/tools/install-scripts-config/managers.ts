@@ -64,7 +64,7 @@ export const MANAGERS: readonly Manager[] = [
     allowlist: { file: "package.json", key: "trustedDependencies" },
     defaultBehavior: "Runs lifecycle scripts only for Bun\u2019s built-in default allowlist of npm packages",
     source: { href: "https://bun.com/docs/pm/lifecycle", label: "Bun lifecycle docs" },
-    note: "Defining `trustedDependencies` in `package.json` replaces Bun\u2019s built-in default allowlist rather than extending it: `[]` blocks all dependency scripts including the default list, and a list allows only those packages (include default-list packages you still need, such as `esbuild` or `sharp`). `bun.lock` records the list. `[install] ignoreScripts = true` in `bunfig.toml` (or `--ignore-scripts`, or `NPM_CONFIG_IGNORE_SCRIPTS=true`) skips every lifecycle script, including `trustedDependencies` and your root `package.json`.",
+    note: "Defining `trustedDependencies` in `package.json` replaces Bun\u2019s built-in default allowlist rather than extending it: on Bun 1.4.4+, `[]` blocks all dependency scripts including the default list (older Bun releases can re-enable default-trusted scripts on later installs, including `bun ci`, so use `[install] ignoreScripts = true` or `--ignore-scripts` there), and a list allows only those packages (include default-list packages you still need, such as `esbuild` or `sharp`). `bun.lock` records the list. `[install] ignoreScripts = true` in `bunfig.toml` (or `--ignore-scripts`, or `NPM_CONFIG_IGNORE_SCRIPTS=true`) skips every lifecycle script, including `trustedDependencies` and your root `package.json`.",
   },
 ] as const;
 
@@ -141,7 +141,7 @@ export function configFor(id: ManagerId, allowed: readonly string[]): readonly C
       if (names.length === 0) {
         return [
           { file: "bunfig.toml", text: "[install]\nignoreScripts = true", hint: "skips all scripts, root included" },
-          { file: "package.json", text: JSON.stringify({ trustedDependencies: [] }, null, 2), hint: "dependency-only alternative" },
+          { file: "package.json", text: JSON.stringify({ trustedDependencies: [] }, null, 2), hint: "Bun 1.4.4+ dependency-only alternative; older Bun needs ignoreScripts" },
         ];
       }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ciCommandFor, configFor, isPackageName, MANAGERS } from "./managers";
+import { ciCommandFor, configFor, isPackageName, MANAGERS } from "../../app/tools/install-scripts-config/managers";
 
 describe("install-scripts-config managers", () => {
   test("validates scoped and unscoped npm package names and rejects reserved or malformed inputs", () => {
@@ -27,7 +27,7 @@ describe("install-scripts-config managers", () => {
 
     expect(configFor("bun", [])).toEqual([
       { file: "bunfig.toml", text: "[install]\nignoreScripts = true", hint: "skips all scripts, root included" },
-      { file: "package.json", text: "{\n  \"trustedDependencies\": []\n}", hint: "dependency-only alternative" },
+      { file: "package.json", text: "{\n  \"trustedDependencies\": []\n}", hint: "Bun 1.4.4+ dependency-only alternative; older Bun needs ignoreScripts" },
     ]);
     expect(ciCommandFor("bun", [])).toBe("bun install --frozen-lockfile --ignore-scripts");
   });
