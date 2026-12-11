@@ -100,7 +100,7 @@ function causesOf(cause: unknown): unknown[] {
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
 /** The SQLSTATE of the ErrorResponse the server answered a statement with, from a failure's causes; null when none answered. */
-export function sqlState(failure: unknown): string | null {
+export function sqlState(failure: Error): string | null {
   for (const c of causesOf(failure)) {
     const code = WithCode.safeParse(c);
 
@@ -118,7 +118,7 @@ export function sqlState(failure: unknown): string | null {
 const TRANSIENT_CLASSES: ReadonlySet<string> = new Set(["08", "40", "53", "57", "58", "XX"]);
 
 /** Whether the server refused a statement for a reason a second try of it may not meet. */
-export function isTransientRefusal(failure: unknown): boolean {
+export function isTransientRefusal(failure: Error): boolean {
   const code = sqlState(failure);
 
   return code !== null && TRANSIENT_CLASSES.has(code.slice(0, 2));
