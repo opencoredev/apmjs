@@ -11,7 +11,7 @@
 // in the parsed entry list, never joined onto anything, so "../" and friends can only name an entry that exists.
 // Answers are cached in the blob store under the tarball's digest: one index of paths and sizes, and one
 // object per path read, so a repeat costs one or two small reads instead of inflating the tarball again.
-import { pageProbe, pageScores } from "./kept-package.ts";
+import { pageListing } from "./kept-package.ts";
 import { Clock } from "./clock.ts";
 import { RequestMemory } from "./memory.ts";
 import { Effect, Option } from "effect";
@@ -26,7 +26,7 @@ import { sha256Hex, sha512 } from "./hash.ts";
 import { json } from "./http.ts";
 import { countLines, ExcerptLine, isUtf8, pickReadme, sliceLines } from "./file-text.ts";
 import { splitPath, versionOf } from "./server.ts";
-import { digestLabel, digestOf, Upstream, type UpstreamPackage } from "./upstream.ts";
+import { digestLabel, digestOf, scoredPackage, Upstream, type UpstreamPackage } from "./upstream.ts";
 import { isWithheld } from "./withheld.ts";
 import { MAX_STREAMED_FILE_BYTES, readOneFile } from "./streamed-analysis.ts";
 import { escapedLength } from "./walk-catalog.ts";
@@ -97,10 +97,10 @@ const writeCached = (key: string, value: FileIndex | FileBody | LineCount | Bloc
 const findVersion = (name: string, version: string) =>
   Effect.gen(function* () {
     const need = { kind: "version", version } as const;
-    // the package row, or an upstream package's kept summary and its scores with only this version's analysis whole, in
-    // one round trip (Store.fileRead): next's analyses whole are 5 MB, and a file view reads none of them. A local
-    // package's versions are not in it: the one asked for is read on its own, its state as of now (versionOf)
-    const row = yield* (yield* Store).fileRead({ name, at: yield* (yield* Clock).now, scores: pageScores(need) });
+    // the package row or an upstream package's kept summary in one round trip (Store.fileRead), with no scores:
+    // next's analyses are megabytes, and a file or readme view reads none of them. A local package's versions are
+    // not in it: the one asked for is read on its own, its state as of now (versionOf)
+    const row = yield* (yield* Store).fileRead({ name, at: yield* (yield* Clock).now, scores: { kind: "none" } });
 
     if (row.kind === "local") {
       const v = yield* versionOf(name, version);
@@ -112,10 +112,13 @@ const findVersion = (name: string, version: string) =>
 
     if (Option.isNone(upstream)) return null;
     // the kept summary names the version's tarball and checksum when it holds the version (kept-package.ts)
-    const probe = yield* pageProbe({ upstream: upstream.value, name, need, lease: yield* RequestMemory, first: { kind: "read", kept: row.kept, analyses: row.analyses, whole: row.whole } });
+    const listed = yield* pageListing({ upstream: upstream.value, name, need, lease: yield* RequestMemory, first: { kind: "read", kept: row.kept, analyses: row.analyses, whole: row.whole } });
 
-    switch (probe.kind) {
+    switch (listed.kind) {
       case "found": {
+        const probe = scoredPackage(listed.pkg, { scores: new Map(), unscorable: new Map() });
+
+        if (probe.kind !== "found") return null;
         const v = probe.pkg.versions.find((x) => x.version === version);
 
         return v ? ({ kind: "upstream", v, pkg: probe.pkg, upstream: upstream.value } satisfies Found) : null;
@@ -126,7 +129,7 @@ const findVersion = (name: string, version: string) =>
       case "unknown":
         return yield* Effect.fail(refuse(503, "The upstream registry could not be reached."));
       default: {
-        const _exhaustive: never = probe;
+        const _exhaustive: never = listed;
 
         return _exhaustive;
       }
