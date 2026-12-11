@@ -613,21 +613,23 @@ function wholeReadCounts(readAt: number, since: number, now: number): boolean {
 }
 
 /**
- * The packages this isolate is reading whole from npm for a caller that needs a whole read (listedOrSame with
- * `wholeSince`), by upstream and name, with when that read began (wall clock): a second such request for one of them
- * waits for that read to land in the isolate cache instead of reading npm again. Per isolate only: two isolates, or two
- * data centers, may each read once. A mark older than SINGLE_FLIGHT_STALE_MS is no read under way: a leader whose
- * request ended without its cleanup running (the platform dropped it) must not make every later request wait.
+ * The packages this isolate is reading from npm (listedOrSame when single-flight applies: any read with a live
+ * isolate cache, or any caller that needs a whole read with `wholeSince`), by upstream and name, with when that read
+ * began (wall clock): concurrent requests for the same package wait for that read to land in the isolate cache (or
+ * confirm a matching ETag via 304) instead of reading and parsing npm's packument in parallel. Per isolate only: two
+ * isolates, or two data centers, may each read once. A mark older than SINGLE_FLIGHT_STALE_MS is no read under way: a
+ * leader whose request ended without its cleanup running (the platform dropped it) must not make every later request
+ * wait.
  */
 const refreshing = new Map<string, Flight>();
 
 /**
- * One whole read under way: when it began, and whether the one extra read a waiter may make once its wait ran out
- * (SINGLE_FLIGHT_WAIT_MS) was taken. Every other waiter whose wait runs out while this read is out is answered "unknown"
- * (a 503 with Retry-After the client retries) instead of reading npm: a stuck leader costs npm two reads, not one per
- * request that came meanwhile.
+ * One read under way: when it began, whether the one extra read a waiter may make once its wait ran out
+ * (SINGLE_FLIGHT_WAIT_MS) was taken, and the ETag confirmed unchanged if the leader answered 304. Every other waiter
+ * whose wait runs out while this read is out is answered "unknown" (a 503 with Retry-After the client retries) instead
+ * of reading npm: a stuck leader costs npm two reads, not one per request that came meanwhile.
  */
-type Flight = { readonly began: number; extraTaken: boolean };
+type Flight = { readonly began: number; extraTaken: boolean; validatedEtag: string | null };
 
 /**
  * How long a request waits for another's whole read before its wait runs out (then one waiter reads npm and the rest
@@ -1376,7 +1378,9 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
           Effect.gen(function* () {
             const probes = probeCacheFor(lease.pool, baseUrl, ttlMs);
             const flight = `${baseUrl} ${name}`;
+            const coalesce = wholeSince !== null || ttlMs > 0;
             let waited = 0;
+            let joined: Flight | null = null;
 
             for (;;) {
               const t = yield* now;
@@ -1386,6 +1390,8 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
               const cached = entry !== undefined && wholeSince !== null && entry.value.kind === "found" && !wholeReadCounts(entry.value.pkg.readAt, wholeSince, readNow) ? undefined : entry;
 
               if (cached !== undefined) {
+                if (waited > 0) timing?.add("flight-wait", waited);
+
                 if (cached.value.kind !== "found") return cached.value;
                 const scored = cached.value.pkg.versions.length * SCORED_WEIGHT;
 
@@ -1394,12 +1400,21 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
                 return cached.value;
               }
 
-              // a whole read of this package is already under way in this isolate: wait for it to publish its result
-              // in this isolate's cache, then use that, rather than read npm's packument once more (no promise is
-              // shared between requests: each waiter looks again on its own timer)
-              const out = wholeSince === null ? null : underWay(flight, t);
+              // the flight we waited on confirmed our exact ETag is unchanged (304): reuse it without re-asking npm
+              if (etag !== null && joined !== null && joined.validatedEtag === etag) {
+                if (waited > 0) timing?.add("flight-wait", waited);
+
+                return { kind: "not-modified" as const };
+              }
+
+              // a read of this package is already under way in this isolate: wait for it to publish its result
+              // in this isolate's cache (or confirm a matching ETag), rather than read npm's packument once more
+              // (no promise is shared between requests: each waiter looks again on its own timer)
+              const out = coalesce ? underWay(flight, t) : null;
 
               if (out !== null) {
+                joined = out;
+
                 if (waited < SINGLE_FLIGHT_WAIT_MS) {
                   yield* Effect.sleep(Duration.millis(SINGLE_FLIGHT_POLL_MS));
                   waited += SINGLE_FLIGHT_POLL_MS;
@@ -1419,14 +1434,15 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
 
               if (waited > 0) timing?.add("flight-wait", waited);
 
-              if (wholeSince === null) return yield* npmListing({ name, lease, etag, wholeSince, t, readNow, probes });
-              // this read leads: its result is in the isolate's cache before the mark goes (npmListing's probes.set)
-              const mark: Flight = { began: t, extraTaken: false };
+              if (!coalesce) return yield* npmListing({ name, lease, etag, wholeSince, t, readNow, probes });
+              // this read leads: its result is in the isolate's cache (or validatedEtag) before the mark goes
+              const mark: Flight = { began: t, extraTaken: false, validatedEtag: null };
 
               refreshing.set(flight, mark);
 
               // only its own mark: a stale one it replaced may still end later, and must not clear this read's
               return yield* npmListing({ name, lease, etag, wholeSince, t, readNow, probes }).pipe(
+                Effect.tap((got) => Effect.sync(() => (got.kind === "not-modified" && etag !== null ? (mark.validatedEtag = etag) : undefined))),
                 Effect.ensuring(Effect.sync(() => (refreshing.get(flight) === mark ? refreshing.delete(flight) : undefined))),
               );
             }
