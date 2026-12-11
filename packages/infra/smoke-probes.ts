@@ -5,6 +5,7 @@
 // unit tests (test/smoke-probes.test.ts) need no network.
 import { z } from "zod";
 import { tarballPath } from "./smoke-commands.ts";
+import type { SmokeStage } from "./smoke-identity.ts";
 
 export type Fetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: "follow" | "manual" }) => Promise<Response>;
 
@@ -137,14 +138,22 @@ async function explain(deps: ProbeDeps, name: string, version: string): Promise<
 /** Whether an explain answer is about `name@version`, as asked. */
 const about = (d: Explanation | null, name: string, version: string): d is Explanation => d !== null && d.name === name && d.range === version && d.version === version;
 
-/** Explain of a known-good large package answers install, for that version, with its score (a 503 on next went unnoticed). */
-export async function largeExplain(deps: ProbeDeps): Promise<Check> {
+/**
+ * The verdicts explain may answer for the large package on each stage. Staging scores next's floating dependencies only
+ * when someone asks, so a dependency published inside the cooldown and not read yet makes it review-first there, as
+ * docs/AGENTS.md documents (Deploy 33 on 2026-12-11, score 98). Production has them scored and must answer install.
+ */
+export const LARGE_VERDICTS = { production: ["install"], staging: ["install", "review-first"] } as const satisfies Record<SmokeStage, readonly string[]>;
+
+/** Explain of a known-good large package answers, for that version, with a verdict the stage allows and its score (a 503 on next went unnoticed). */
+export async function largeExplain(deps: ProbeDeps, stage: SmokeStage): Promise<Check> {
   const { name, version } = LARGE;
+  const allowed: readonly string[] = LARGE_VERDICTS[stage];
   const { got, attempts, seconds } = await explain(deps, name, version);
   const d = got.data;
-  const ok = got.status === 200 && about(d, name, version) && d.verdict === "install" && d.score !== null;
+  const ok = got.status === 200 && about(d, name, version) && allowed.includes(d.verdict) && d.score !== null;
 
-  return { ok, name: `explain answers install for a large package (${name}@${version}), scored`, detail: `${d ? `verdict ${d.verdict}, ${d.name}@${d.version}, score ${d.score?.score ?? "none"}` : answerOf(got)}, ${attempts} attempt${attempts === 1 ? "" : "s"}, ${seconds} s` };
+  return { ok, name: `explain answers ${allowed.join(" or ")} for a large package (${name}@${version}), scored`, detail: `${d ? `verdict ${d.verdict}, ${d.name}@${d.version}, score ${d.score?.score ?? "none"}` : answerOf(got)}, ${attempts} attempt${attempts === 1 ? "" : "s"}, ${seconds} s` };
 }
 
 const Refused = z.object({ error: z.string() });
