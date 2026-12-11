@@ -12,7 +12,7 @@ import { accountEvents } from "./account-events.ts";
 import { Auth, type AuthOptions, type PasskeyUses } from "./auth.ts";
 import { Blobs } from "./blobs.ts";
 import { Blocklist, blockTruth } from "./blocklist.ts";
-import { DatabaseUnavailable, isDatabaseUnavailable } from "./db-health.ts";
+import { DatabaseUnavailable, isDatabaseUnavailable, sqlState } from "./db-health.ts";
 import { reportFailure, type Failure } from "./error-reports.ts";
 import { degradedRoute, isInstallRead, unavailable } from "./degraded.ts";
 import { Seeding, type SeedInput } from "./seeding.ts";
@@ -581,7 +581,7 @@ async function respond({ req, rawEnv, clock, ctx, controls, timing }: Respond): 
     }),
     Effect.catch((e: InfraError) =>
       Effect.sync(() => {
-        logFailure("request", { method: req.method, path, tag: e._tag, operation: e.operation }, String(e.cause));
+        logFailure("request", { method: req.method, path, tag: e._tag, operation: e.operation, sqlState: sqlState(e) }, String(e.cause));
         report({ kind: "infra", error: e });
 
         return fail(500, "Internal error");

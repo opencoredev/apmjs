@@ -48,8 +48,11 @@ export function isDatabaseUnavailable(e: StoreError): boolean {
   return e.cause instanceof DatabaseUnavailable;
 }
 
-/** SQLSTATEs Postgres (or Hyperdrive in front of it) sends when it cannot serve the connection at all. */
-const UNAVAILABLE_STATES: ReadonlySet<string> = new Set(["57P01", "57P02", "57P03", "53300", "53400"]);
+/**
+ * SQLSTATEs Postgres (or Hyperdrive in front of it) sends when it cannot serve the connection at all. 58000 is the code
+ * Hyperdrive gives its own failures: no connection from its pool, an origin it could not reach, an internal error.
+ */
+const UNAVAILABLE_STATES: ReadonlySet<string> = new Set(["57P01", "57P02", "57P03", "53300", "53400", "58000"]);
 
 /**
  * Error codes, anywhere in a failure's causes, that say the network or the connection failed: Node's and Bun's socket
@@ -92,6 +95,33 @@ function causesOf(cause: unknown): unknown[] {
   }
 
   return out;
+}
+
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
+/** The SQLSTATE of the ErrorResponse the server answered a statement with, from a failure's causes; null when none answered. */
+export function sqlState(failure: unknown): string | null {
+  for (const c of causesOf(failure)) {
+    const code = WithCode.safeParse(c);
+
+    if (code.success && SQLSTATE.test(code.data.code)) return code.data.code;
+  }
+
+  return null;
+}
+
+/**
+ * SQLSTATE classes a second try may get past: the connection (08), a transaction rolled back (40), a server out of
+ * resources (53), an operator or a cancel (57), a failure outside Postgres such as Hyperdrive's own (58), an internal
+ * error (XX).
+ */
+const TRANSIENT_CLASSES: ReadonlySet<string> = new Set(["08", "40", "53", "57", "58", "XX"]);
+
+/** Whether the server refused a statement for a reason a second try of it may not meet. */
+export function isTransientRefusal(failure: unknown): boolean {
+  const code = sqlState(failure);
+
+  return code !== null && TRANSIENT_CLASSES.has(code.slice(0, 2));
 }
 
 /** The connection gave up on a database that went silent (watchedSocket). */

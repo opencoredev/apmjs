@@ -11,7 +11,7 @@ import { digestLabel, digestOf } from "./digest.ts";
 import { CHALLENGE_MS, CONFIRMATION_MS, FAILURE_WINDOW_MS, GRANT_MS, MAX_FAILURES, isConfirmationId, type ConfirmationId } from "./factors.ts";
 import { StoreError } from "./errors.ts";
 import { timed, timingOrNull } from "./timing.ts";
-import { connectionOptions, Guard, guardFor, RequestConnections, type DatabaseGuard, type GuardTimings } from "./db-health.ts";
+import { connectionOptions, Guard, guardFor, isTransientRefusal, RequestConnections, type DatabaseGuard, type GuardTimings } from "./db-health.ts";
 
 export type VersionStatus = "active" | "yanked" | "revoke-pending" | "revoked";
 
@@ -925,6 +925,14 @@ const make = (faults: ReadonlySet<StoreFault>, guard: DatabaseGuard) => Effect.g
         return parsed.success ? Effect.succeed(parsed.data) : Effect.fail(new StoreError({ operation: `${operation}: parse`, cause: parsed.error }));
       }),
     );
+
+  /**
+   * A read asked once more, on fresh connections, when the server refused it for a reason that may pass
+   * (isTransientRefusal): one refusal answered the recent feed 500 on production (2026-12-10, 2026-12-11). Only for a
+   * request's lone statement, since resetting the guard closes every connection the request holds.
+   */
+  const readAgain = <A>(read: Effect.Effect<A, StoreError>): Effect.Effect<A, StoreError> =>
+    Effect.catchIf(read, isTransientRefusal, () => Effect.andThen(Effect.sync(() => guard.reset()), read));
 
   const getPackage = (name: string) => run("getPackage", sql`SELECT * FROM packages WHERE name = ${name}`, one(PackageOut));
 
@@ -2017,10 +2025,12 @@ const make = (faults: ReadonlySet<StoreFault>, guard: DatabaseGuard) => Effect.g
     recentEvents: (kinds, limit, hidden) =>
       kinds.length === 0
         ? Effect.succeed([])
-        : run(
-            "recentEvents",
-            sql`SELECT * FROM events WHERE kind = ANY(${kinds}) AND NOT (actor = ANY(${hidden.actors})) AND NOT (split_part(package, '/', 1) || '/' = ANY(${hidden.scopes})) ORDER BY at DESC, id DESC LIMIT ${limit}`,
-            all(EventRow),
+        : readAgain(
+            run(
+              "recentEvents",
+              sql`SELECT * FROM events WHERE kind = ANY(${kinds}) AND NOT (actor = ANY(${hidden.actors})) AND NOT (split_part(package, '/', 1) || '/' = ANY(${hidden.scopes})) ORDER BY at DESC, id DESC LIMIT ${limit}`,
+              all(EventRow),
+            ),
           ),
     // the inner LIMIT walks the analyzed_at index (migration 0009); grouping only that window keeps it cheap
     recentlyScored: (limit) =>
