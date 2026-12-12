@@ -65,7 +65,7 @@ If you chose the `~safe` view, replace with `https://registry.apmjs.dev/~safe/` 
 
 ## 4. CI and teammates
 
-Once the setting is committed, nothing else changes for them: `bun install --frozen-lockfile`, `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` and `yarn install --immutable` read it and install through apm. They don't need the apm CLI or an account.
+Once the setting is committed, nothing else changes for them: `bun install --frozen-lockfile`, `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` and `yarn install --immutable` read it and install through apm. They don't need the apm CLI or an account. Pair that with disabled dependency lifecycle scripts in CI using the [install script lockdown generator](https://apmjs.dev/tools/install-scripts-config).
 
 To make CI check what it installs, add `apm audit`. Without a login token, an audit of a project with many versions apm has not scored yet does not pass, and `apm audit` reads `node_modules`, so with yarn's Plug'n'Play it checks nothing. Read [Audit in CI](/guides/ci#audit-in-ci) first.
 
