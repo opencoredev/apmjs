@@ -186,7 +186,7 @@ async function resolution(): Promise<void> {
 async function verdictProbes(): Promise<void> {
   const deps = { fetch, registry, web };
 
-  for (const c of [await largeExplain(deps), await safeLarge(deps), ...(await ossfListed(deps))]) record(c.ok, c.name, c.detail);
+  for (const c of [await largeExplain(deps, stage), await safeLarge(deps), ...(await ossfListed(deps))]) record(c.ok, c.name, c.detail);
 }
 
 /**

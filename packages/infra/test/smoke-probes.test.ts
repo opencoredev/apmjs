@@ -152,7 +152,7 @@ describe("largeExplain", () => {
   test("a transient answer is asked again, and the second answer passes", async () => {
     let n = 0;
     const s = stage({ explain: () => (n++ === 0 ? answer({ error: "unavailable" }, 503) : answer(explained())) });
-    const check = await largeExplain(s.deps);
+    const check = await largeExplain(s.deps, "production");
 
     expect(check.ok).toBe(true);
     expect(check.detail).toContain("2 attempts");
@@ -170,7 +170,7 @@ describe("largeExplain", () => {
       },
     });
 
-    const check = await largeExplain(s.deps);
+    const check = await largeExplain(s.deps, "production");
 
     expect(check.ok).toBe(true);
     expect(check.detail).toContain("2 attempts");
@@ -181,7 +181,7 @@ describe("largeExplain", () => {
     const chunk = new Uint8Array(256 * 1024).fill(32);
     const s = stage({ explain: () => new Response(new ReadableStream({ pull: (c) => c.enqueue(chunk) }), { headers: { "content-type": FULL } }) });
 
-    expect((await largeExplain(s.deps)).ok).toBe(false);
+    expect((await largeExplain(s.deps, "production")).ok).toBe(false);
     expect(s.calls.length).toBe(1);
   });
 
@@ -190,13 +190,13 @@ describe("largeExplain", () => {
     const pending = explained({ score: null, notes: [{ kind: "not-scored", text: "apm is still analysing next@16.4.6: it has no score yet" }] });
     const s = stage({ explain: () => answer(n++ === 0 ? pending : explained()) });
 
-    expect((await largeExplain(s.deps)).ok).toBe(true);
+    expect((await largeExplain(s.deps, "production")).ok).toBe(true);
     expect(s.sleeps.length).toBe(1);
   });
 
   test("a verdict that is not transient fails at once, without asking again", async () => {
     const s = stage({ explain: () => answer(explained({ verdict: "review-first" })) });
-    const check = await largeExplain(s.deps);
+    const check = await largeExplain(s.deps, "production");
 
     expect(check.ok).toBe(false);
     expect(s.calls.length).toBe(1);
@@ -206,12 +206,27 @@ describe("largeExplain", () => {
   test("a transient answer every time fails after three attempts", async () => {
     const s = stage({ explain: () => answer({ error: "slow down" }, 429) });
 
-    expect((await largeExplain(s.deps)).ok).toBe(false);
+    expect((await largeExplain(s.deps, "production")).ok).toBe(false);
     expect(s.calls.length).toBe(3);
   });
 
   test("an answer about another version fails", async () => {
-    expect((await largeExplain(stage({ explain: () => answer(explained({ version: "16.4.7" })) }).deps)).ok).toBe(false);
+    expect((await largeExplain(stage({ explain: () => answer(explained({ version: "16.4.7" })) }).deps, "production")).ok).toBe(false);
+  });
+
+  test("on staging, review-first with a score passes: cold dependency scoring is staging's data", async () => {
+    const s = stage({ explain: () => answer(explained({ verdict: "review-first" })) });
+    const check = await largeExplain(s.deps, "staging");
+
+    expect(check.ok).toBe(true);
+    expect(check.name).toContain("install or review-first");
+    expect(s.calls.length).toBe(1);
+  });
+
+  test("on staging, review-first with no score, do-not-install, or another version fails", async () => {
+    const answers = [explained({ verdict: "review-first", score: null }), explained({ verdict: "do-not-install" }), explained({ verdict: "review-first", version: "16.4.7" })];
+
+    for (const body of answers) expect((await largeExplain(stage({ explain: () => answer(body) }).deps, "staging")).ok).toBe(false);
   });
 });
 
