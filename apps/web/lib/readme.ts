@@ -192,8 +192,13 @@ type Anchors = { sanitized: ReadonlyMap<string, string>; present: ReadonlySet<st
 
 type Rewrite = { repo: GithubRepo | null; anchors: Anchors };
 
+const PropertyText = z.string();
+
 function stringProp(props: Properties, key: string): string | null {
-  const v = z.string().safeParse(props[key]);
+  const value = props[key];
+
+  if (value === undefined) return null;
+  const v = PropertyText.safeParse(value);
 
   return v.success ? v.data : null;
 }
