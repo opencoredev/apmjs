@@ -320,6 +320,7 @@ class TooLarge extends Error {
 }
 
 const decoder = new TextDecoder();
+const PackumentKey = z.string();
 
 /**
  * The text of the part being kept, copied into slabs of SLAB_BYTES as it arrives: a part delivered a byte at a time
@@ -880,7 +881,7 @@ class Scanner {
       }
 
       const wide = this.wide;
-      const key = z.string().safeParse(this.parseKept());
+      const key = PackumentKey.safeParse(this.parseKept());
 
       if (!key.success) throw new InvalidPackument("a key that is not a string");
       // held until the next key at this depth replaces it: as V8 holds it, at most two bytes an input byte
