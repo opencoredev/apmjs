@@ -13,6 +13,7 @@ export function sitemapEntries(input: { recent: readonly { package: string; at: 
     { url: siteUrl("/docs"), changeFrequency: "weekly", priority: 0.8 },
     { url: siteUrl("/compare"), changeFrequency: "monthly", priority: 0.6 },
     { url: siteUrl("/tools/cooldown-config"), lastModified: new Date("2026-12-03"), changeFrequency: "monthly", priority: 0.6 },
+    { url: siteUrl("/tools/install-scripts-config"), lastModified: new Date("2026-12-10"), changeFrequency: "monthly", priority: 0.6 },
     { url: siteUrl("/reviews"), changeFrequency: "daily", priority: 0.5 },
   ];
 
