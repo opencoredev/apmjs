@@ -38,6 +38,16 @@ const FAST = { freshMs: 60_000, staleMs: 60_000 };
 const ev = (id: string): string => `/-/apm/v1/packages/${id}/events`;
 
 describe("fetchCachedJson", () => {
+  test("a late refresh cannot replace a newer entry", async () => {
+    const url = `${base}${ev("late")}`;
+    const now = Date.now();
+    store(url, JSON.stringify({ name: ev("late"), n: 2 }), FAST, now);
+    store(url, JSON.stringify({ name: ev("late"), n: 1 }), FAST, now - 1);
+
+    expect(await fetchCachedJson({ url, schema: Doc, cache: FAST })).toEqual({ kind: "ok", value: { name: ev("late"), n: 2 } });
+    expect(reads.has(ev("late"))).toBe(false);
+  });
+
   test("a second read within the fresh window does not reach the registry", async () => {
     const url = `${base}${ev("fresh")}`;
     const a = await fetchCachedJson({ url, schema: Doc, cache: FAST });
