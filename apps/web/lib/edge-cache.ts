@@ -157,6 +157,10 @@ export async function lookup(key: string, policy: CachePolicy, now = Date.now())
 
 /** Keeps `text` under `key` in both layers. The Cache API write finishes after the response. */
 export function store(key: string, text: string, policy: CachePolicy, now = Date.now()): void {
+  // Registry reads use their start time. An older refresh can finish after a newer one.
+  const local = memory().entries.get(key);
+
+  if (local && local.at > now) return;
   const entry: Entry = { text, at: now, until: now + policy.freshMs + policy.staleMs };
   remember(key, entry);
   const shared = sharedCache();
