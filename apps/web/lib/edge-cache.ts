@@ -23,7 +23,9 @@ const MEMORY_BYTES = 24 * 1024 * 1024;
 const MEMORY_ENTRY_BYTES = 2 * 1024 * 1024;
 const MEMORY_ENTRIES = 1_000;
 
-type Memory = { entries: Map<string, Entry>; bytes: number };
+type Refreshes = { started: number; committed: number; pending: number };
+
+type Memory = { entries: Map<string, Entry>; bytes: number; refreshes: Map<string, Refreshes> };
 
 declare global {
   /** Layer 1, on globalThis so every bundle in the isolate (proxy.ts, the pages) shares it. Only this file uses it. */
@@ -31,9 +33,32 @@ declare global {
 }
 
 function memory(): Memory {
-  globalThis.apmEdgeCache ??= { entries: new Map(), bytes: 0 };
+  globalThis.apmEdgeCache ??= { entries: new Map(), bytes: 0, refreshes: new Map() };
 
   return globalThis.apmEdgeCache;
+}
+
+/** Track overlapping reads independently of timestamps and LRU eviction. A failed read makes no cache decision. */
+export function beginRefresh(key: string) {
+  const { refreshes } = memory();
+  const group = refreshes.get(key) ?? { started: 0, committed: 0, pending: 0 };
+
+  refreshes.set(key, group);
+  group.pending++;
+  const order = ++group.started;
+
+  return {
+    commit(change: () => void) {
+      if (order < group.committed) return;
+      group.committed = order;
+      change();
+    },
+    finish() {
+      group.pending--;
+
+      if (group.pending === 0) refreshes.delete(key);
+    },
+  };
 }
 
 /** UTF-16 length is close enough to a byte budget for JSON text. */
@@ -157,6 +182,10 @@ export async function lookup(key: string, policy: CachePolicy, now = Date.now())
 
 /** Keeps `text` under `key` in both layers. The Cache API write finishes after the response. */
 export function store(key: string, text: string, policy: CachePolicy, now = Date.now()): void {
+  // Registry reads use their start time. An older refresh can finish after a newer one.
+  const local = memory().entries.get(key);
+
+  if (local && local.at > now) return;
   const entry: Entry = { text, at: now, until: now + policy.freshMs + policy.staleMs };
   remember(key, entry);
   const shared = sharedCache();
