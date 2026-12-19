@@ -145,6 +145,15 @@ describe("pageRead", () => {
       expect(listing.kept).toEqual(kept);
       expect(listing.analyses.scores.size).toBe(0);
       expect(listing.analyses.unscorable.size).toBe(0);
+
+      // the file/readme answer's read: the same kept row, no scores or outcomes
+      const fileRow = await run(url, (s) => s.fileRead({ name, at, scores: { kind: "none" } }));
+      expect(fileRow.kind).toBe("upstream");
+
+      if (fileRow.kind !== "upstream") throw new Error("expected upstream fileRow");
+      expect(fileRow.kept).toEqual(kept);
+      expect(fileRow.analyses.scores.size).toBe(0);
+      expect(fileRow.analyses.unscorable.size).toBe(0);
     });
   });
 
