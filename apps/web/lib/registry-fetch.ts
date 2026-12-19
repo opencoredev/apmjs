@@ -1,7 +1,7 @@
 // Reads one JSON document from the registry with a time budget and a size cap, and says why it failed.
 // No "server-only" here so the unit tests can import it; lib/registry.ts is the server entry point.
 import type { z } from "zod";
-import { evict, inBackground, lookup, store, type CachePolicy } from "./edge-cache";
+import { beginRefresh, evict, inBackground, lookup, store, type CachePolicy } from "./edge-cache";
 import { registryFetch } from "./registry-transport";
 
 /** Every registry call gives up after this long, so a stalled registry can't pin a render. */
@@ -166,12 +166,18 @@ type Keep<T> = (value: T) => boolean;
  */
 async function loadAndKeep<T>(opts: FetchJsonOptions<T>, policy: CachePolicy, keep: Keep<T>): Promise<Fetched<T>> {
   const start = Date.now();
-  const loaded = await load(opts);
+  const refresh = beginRefresh(opts.url);
 
-  if (loaded.body !== null && loaded.result.kind === "ok" && keep(loaded.result.value)) store(opts.url, loaded.body, policy, start);
-  else if (loaded.body !== null || isGone(loaded.result)) evict(opts.url);
+  try {
+    const { body, result } = await load(opts);
 
-  return loaded.result;
+    if (body !== null && result.kind === "ok" && keep(result.value)) refresh.commit(() => store(opts.url, body, policy, start));
+    else if (body !== null || isGone(result)) refresh.commit(() => evict(opts.url));
+
+    return result;
+  } finally {
+    refresh.finish();
+  }
 }
 
 /** How the registry answers a HEAD of `url` right now, never from a cache. Never throws. */
