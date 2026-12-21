@@ -1111,6 +1111,27 @@ describe("a resolve reads the analyses of the versions it picks, not every one s
     return Effect.runPromise(program.pipe(Effect.provide(layers), Effect.scoped));
   }
 
+  test("an empty upstream event log validates the package without rereading unchanged metadata, even for a fresh page", () =>
+    withRig(async ({ url, npm, sql }) => {
+      await scored(sql, "app", "1.0.0");
+      const path = "/-/apm/v1/packages/app";
+
+      expect((await routed(url, npm.url, path)).status).toBe(200);
+      const before = { ...npm.seen };
+      const events = await routed(url, npm.url, `${path}/events`);
+
+      expect(events.status).toBe(200);
+      expect(JSON.parse(events.text)).toEqual({ name: "app", events: [] });
+      expect(npm.seen).toEqual({ bodies: before.bodies, notModified: before.notModified + 1 });
+
+      npm.docs.set("app", [doc("app", "2.0.0")]);
+      expect((await routed(url, npm.url, `${path}/events`)).status).toBe(200);
+      expect(npm.seen.bodies).toBe(before.bodies + 1);
+
+      npm.docs.delete("app");
+      expect((await routed(url, npm.url, `${path}/events`)).status).toBe(404);
+    }));
+
   // Production, 2026-11-25: /package/next read every one of next's stored analyses, whole, on every view (the package
   // answer, the score answer, a version's answer), and popular-scores read them twice for latest's score
   test("the package page, the score and version answers and latest's score read only the versions they show", () =>

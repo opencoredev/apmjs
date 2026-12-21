@@ -16,7 +16,7 @@
 // answer for a form-encoded one is to render the not-found page from the page's prerendered shell, which fails and is
 // reported as an internal error (scanners sent `Next-Action: x` to / on 2026-11-30).
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { NextResponse, type NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { markdownApiPath, markdownRoute } from "@/lib/agent/md-route";
 import { cachedAuthConfig } from "@/lib/auth-config";
@@ -92,6 +92,19 @@ export async function proxy(request: NextRequest): Promise<Response> {
   if (isCliRoute(pathname)) return cliDownload({ pathname, method: request.method, bucket: cliBucket() });
 
   if (request.method === "POST" && request.headers.has("next-action")) return noServerAction();
+
+  // These JSON routes need no page render. Load only their existing handlers here so a cold Worker
+  // doesn't start the entire Next server. Keep the same forwarded headers, rate limits and no-store responses.
+  const explain = pathname === "/api/explain" && (request.method === "GET" || request.method === "HEAD");
+
+  if (explain || (pathname === "/mcp" && request.method === "POST")) {
+    const handler = explain ? (await import("./app/api/explain/route")).GET : (await import("./app/mcp/route")).POST;
+    const response = await handler(new NextRequest(request, { headers }));
+
+    for (const { key, value } of securityHeaders(process.env.NODE_ENV === "development")) response.headers.set(key, value);
+
+    return request.method === "HEAD" ? new Response(null, response) : response;
+  }
 
   if (isRegistryPath(pathname)) {
     const dev = process.env.NODE_ENV === "development";

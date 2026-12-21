@@ -5,11 +5,16 @@ import { sharedLimitBinding, takeAgentRequest } from "@/lib/agent/agent-limit";
 import { mcpGet, mcpOptions, mcpPost } from "@/lib/agent/mcp-http";
 import { registrySource } from "@/lib/agent/registry-source";
 import { agentClientKey } from "@/lib/client-ip";
-import { createTokenBucket } from "@/lib/rate-limit";
+import { createTokenBucket, type TokenBucket } from "@/lib/rate-limit";
+
+declare global {
+  // OpenNext bundles the proxy and the route separately. Both must charge the same client bucket.
+  var apmMcpLimit: TokenBucket | undefined;
+}
 
 // A tool call can make the registry read npm or a tarball. Per client address (CF-Connecting-IP only): a burst of 30,
 // then one a second, in this isolate; and 60 a minute across isolates (lib/agent/agent-limit.ts).
-const perClient = createTokenBucket({ capacity: 30, refillPerSecond: 1, maxKeys: 10_000 });
+const perClient = (globalThis.apmMcpLimit ??= createTokenBucket({ capacity: 30, refillPerSecond: 1, maxKeys: 10_000 }));
 
 export async function POST(request: NextRequest): Promise<Response> {
   return mcpPost(request, { source: registrySource, take: () => takeAgentRequest({ key: agentClientKey(request.headers), local: perClient, shared: sharedLimitBinding() }) });

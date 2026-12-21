@@ -297,6 +297,19 @@ describe("the PNG check itself", () => {
 });
 
 describe("routes", () => {
+  test("the proxy and Next route share one explain burst limit, including a trailing slash", async () => {
+    const ask = async (path: string) => {
+      const res = await site().dispatchFetch(`http://apm.test${path}?package=zod`, { headers: { "cf-connecting-ip": "192.0.2.13" } });
+
+      await res.text();
+
+      return res.status;
+    };
+
+    for (let i = 0; i < 10; i++) expect(await ask("/api/explain")).toBe(200);
+    expect(await ask("/api/explain/")).toBe(429);
+  });
+
   test("/status redirects to the status page, temporarily", async () => {
     const res = await site().dispatchFetch("http://apm.test/status", { redirect: "manual" });
 
