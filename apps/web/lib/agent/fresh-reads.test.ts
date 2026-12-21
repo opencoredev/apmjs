@@ -2,6 +2,8 @@
 // version confirmed malicious a moment ago still got "install". Here the registry is a stub behind fetch whose answers
 // change between two reads; the second read must see the change.
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import { NextRequest } from "next/server";
+import { proxy } from "../../proxy";
 import { REVIEW_CLEAN } from "./testing";
 
 // registry-source.ts is server code; outside Next.js the "server-only" guard would refuse the import
@@ -64,6 +66,33 @@ describe("the agent views read version state and the AI review without a cache",
     expect((await explainFor({ name: "fresh-pkg", range: null, source: registrySource })).verdict).toBe("install");
     answers.set("-/apm/v1/review/fresh-pkg/1.0.0", reviewed("confirmed"));
     expect((await explainFor({ name: "fresh-pkg", range: null, source: registrySource })).verdict).toBe("do-not-install");
+  });
+
+  test("the proxy answers explain directly and rechecks the verdict on every call", async () => {
+    const explain = () => proxy(new NextRequest("https://apmjs.dev/api/explain?package=fresh-pkg"));
+
+    answers.set("-/apm/v1/resolve", resolveOk);
+    answers.set("-/apm/v1/review/fresh-pkg/1.0.0", reviewed("found-nothing"));
+    const first = await explain();
+
+    expect(first.headers.get("x-middleware-next")).toBeNull();
+    expect(first.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(first.headers.get("access-control-allow-origin")).toBe("*");
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    expect(await first.json()).toMatchObject({ verdict: "install" });
+    answers.set("-/apm/v1/review/fresh-pkg/1.0.0", reviewed("confirmed"));
+    expect(await (await explain()).json()).toMatchObject({ verdict: "do-not-install" });
+  });
+
+  test("the proxy answers MCP directly with the route's protocol and security headers", async () => {
+    const body = JSON.stringify({ jsonrpc: "2.0", method: "ping", id: 42 });
+    const response = await proxy(new NextRequest("https://apmjs.dev/mcp", { method: "POST", body }));
+
+    expect(response.headers.get("x-middleware-next")).toBeNull();
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ jsonrpc: "2.0", result: {}, id: 42 });
   });
 
   test("a version yanked between two reads shows as yanked", async () => {
