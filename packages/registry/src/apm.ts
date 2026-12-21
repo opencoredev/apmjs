@@ -1825,9 +1825,13 @@ const eventsResponse = (name: string) =>
     // and still answers 200 with an empty events list when it exists upstream
     if (events.length === 0 && !pkg) {
       const upstream = yield* upstreamOrNull;
-      const existsUpstream = upstream ? yield* lookupWithin(name, yield* RequestMemory, NO_SCORES) : null;
 
-      if (!existsUpstream || existsUpstream === "unknown" || existsUpstream === "over-budget") return fail(404, "Not found");
+      if (!upstream) return fail(404, "Not found");
+      // Use only the page's ETag, never its freshness window. A 304 proves existence without parsing every version.
+      const etag = yield* store.keptPackageEtag(name);
+      const listed = yield* upstream.listingIfChanged(name, yield* RequestMemory, etag);
+
+      if (listed.kind !== "found" && listed.kind !== "not-modified") return fail(404, "Not found");
     }
 
     // an upstream version is never withheld; a local one's events keep who, when and which version (withheld.ts).

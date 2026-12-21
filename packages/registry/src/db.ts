@@ -636,6 +636,8 @@ export type StoreApi = {
   readonly latestScoresToRefresh: (input: { askedSince: number; computedBefore: number; limit: number }) => Effect.Effect<KeptLatestScore[], StoreError>;
   /** Drops kept answers last asked about before `askedBefore`, or the one for `name`. */
   readonly dropLatestScores: (input: { kind: "asked-before"; askedBefore: number } | { kind: "name"; name: string }) => Effect.Effect<void, StoreError>;
+  /** Only the validator for an existence check. Reading it does not schedule more page refreshes or analysis jobs. */
+  readonly keptPackageEtag: (name: string) => Effect.Effect<string | null, StoreError>;
   /**
    * The kept page summary of an upstream package (migration 0020) and when it was worked out, never one for a package
    * published on apm. Marks it asked about at `at`, at most once an hour, so the sweep keeps refreshing it. The summary
@@ -1501,6 +1503,13 @@ const make = (faults: ReadonlySet<StoreFault>, guard: DatabaseGuard) => Effect.g
       which.kind === "name"
         ? run("dropLatestScores", sql`DELETE FROM latest_scores WHERE package = ${which.name}`, none)
         : run("dropLatestScores", sql`DELETE FROM latest_scores WHERE asked_at < ${which.askedBefore}`, none),
+    keptPackageEtag: (name) =>
+      run(
+        "keptPackageEtag",
+        sql`SELECT summary->>'etag' AS etag FROM kept_packages
+             WHERE package = ${name} AND summary->>'name' = package AND jsonb_typeof(summary->'etag') = 'string'`,
+        one(z.object({ etag: z.string() }).transform((row) => row.etag)),
+      ),
     keptPackage: ({ name, at }) =>
       run(
         "keptPackage",
