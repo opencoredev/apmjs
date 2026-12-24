@@ -255,12 +255,12 @@ function losingStore(lost: { writes: number }) {
   );
 }
 
-function layerFor(input: { url: string; now: number; upstream: Layer.Layer<Upstream>; queue: ReturnType<typeof queueStub>["queue"] | null; stop?: { armed: boolean }; lost?: { writes: number } }) {
+function layerFor(input: { url: string; now: number; upstream: Layer.Layer<Upstream>; queue: ReturnType<typeof queueStub>["queue"] | null; stop?: { armed: boolean }; lost?: { writes: number }; delivered?: number | null }) {
   const store = Store.postgres(input.url);
   const wrapped = input.stop ? Layer.provideMerge(stoppingStore(input.stop), store) : input.lost ? Layer.provideMerge(losingStore(input.lost), store) : store;
   const base = Layer.mergeAll(wrapped, input.upstream, Clock.fixed({ now: input.now, wallNow: input.now }), RequestMemory.layer(POOL));
 
-  return Layer.provideMerge(Analysis.layer(input.queue), base);
+  return Layer.provideMerge(Analysis.layer(input.queue, async () => input.delivered ?? null), base);
 }
 
 const Outcome = z.array(z.object({ starts: z.number(), started_at: z.coerce.number().nullable(), outcome: z.string().nullable() }));
@@ -694,6 +694,28 @@ describe("every delivery of a job is recorded before it asks the upstream anythi
       expect(q.sent).toEqual([JOB]);
       // sent again, the job is claimed anew: the next sweep leaves it alone until it may be claimed once more
       expect(await sweep(T0 + REQUEUE_AFTER_MS + 1)).toBe(0);
+    });
+  }, 60_000);
+
+  // Production, 24 Dec: the queue fell more than REQUEUE_AFTER_MS behind, and each sweep sent every job still waiting on
+  // it again (9, 77, 131, then 200 at once), more than the queue ran between two sweeps.
+  test("a job still waiting on a queue that is behind is not sent again; one the queue has gone past is", async () => {
+    await withRig(async (db, sql) => {
+      const up = upstreamStub(["passed", "waiting"]);
+      const lastDelivered = T0 + 60_000;
+
+      await sql("INSERT INTO analysis_jobs (package, version, queued_at, scorer) VALUES ('passed', '1.0.0', $1, $3), ('waiting', '1.0.0', $2, $3)", [T0, lastDelivered + 1, SCORER]);
+      const q = queueStub();
+      const now = lastDelivered + 3 * REQUEUE_AFTER_MS;
+      const sweep = (at: number, delivered: number | null) => Effect.runPromise(Effect.flatMap(Analysis, (a) => a.recover).pipe(Effect.provide(layerFor({ url: db.url, now: at, upstream: up.layer, queue: q.queue, delivered })), Effect.scoped));
+
+      expect(await sweep(now, lastDelivered)).toBe(1);
+      expect(q.sent).toEqual([{ name: "passed", version: "1.0.0" }]);
+      // the queue caught up past the second job and still no run began: it was lost, so it is sent again
+      expect(await sweep(now + 1, now)).toBe(1);
+      expect(q.sent).toEqual([{ name: "passed", version: "1.0.0" }, { name: "waiting", version: "1.0.0" }]);
+      // how far the queue got is not known: every job past REQUEUE_AFTER_MS is sent, as before
+      expect(await sweep(now + 2 * REQUEUE_AFTER_MS, null)).toBe(2);
     });
   }, 60_000);
 
