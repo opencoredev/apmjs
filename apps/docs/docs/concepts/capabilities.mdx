@@ -19,7 +19,7 @@ Since `apm-score-v10`, the [score](/concepts/score) counts what looks like malwa
 
 Each one lists the lines that show it, linked to the file. When every line is only text, such as a variable name in help output or `curl` in a comment, the capability says "Text mention only". For `env`, the variable names it reads are listed too.
 
-The version page shows capabilities in their own section, under the score. `apm score`, `apm add` and `apm publish` print them under the score, with what the declaration says for each and the variables read outside it.
+The version page shows capabilities in their own section, under the score. `apm score`, `apm add` and `apm publish` print them under the score, with what the declaration says for each and the variables read outside it. To block dependency `install` hooks in your package manager while allowing specific native builds, generate the config with the [install script lockdown tool](https://apmjs.dev/tools/install-scripts-config).
 
 ## Declaring capabilities
 

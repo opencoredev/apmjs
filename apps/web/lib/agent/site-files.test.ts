@@ -20,7 +20,7 @@ describe("llms.txt", () => {
   });
 
   test("links the MCP server, the verdict endpoint, the Markdown view, OpenAPI, the main pages and the full docs", () => {
-    for (const url of ["https://apmjs.dev/mcp", "https://apmjs.dev/api/explain?package=zod", "https://apmjs.dev/package/zod.md", "https://apmjs.dev/openapi.json", "https://apmjs.dev/docs", "https://apmjs.dev/compare", "https://apmjs.dev/llms-full.txt"]) {
+    for (const url of ["https://apmjs.dev/mcp", "https://apmjs.dev/api/explain?package=zod", "https://apmjs.dev/package/zod.md", "https://apmjs.dev/openapi.json", "https://apmjs.dev/docs", "https://apmjs.dev/compare", "https://apmjs.dev/tools/cooldown-config", "https://apmjs.dev/tools/install-scripts-config", "https://apmjs.dev/llms-full.txt"]) {
       expect(LLMS_TXT).toContain(`](${url})`);
     }
   });
@@ -49,12 +49,12 @@ describe("llms-full.txt", () => {
 describe("sitemap", () => {
   const now = new Date("2026-11-12T00:00:00Z");
   /** The site's own pages, before the packages. */
-  const PAGES = 5;
+  const PAGES = 6;
 
-  test("the home, docs, compare, cooldown tool and AI review pages, then every popular package", () => {
+  test("the home, docs, compare, tool pages and AI review pages, then every popular package", () => {
     const urls = sitemapEntries({ recent: [], now }).map((e) => e.url);
 
-    expect(urls.slice(0, PAGES)).toEqual(["https://apmjs.dev/", "https://apmjs.dev/docs", "https://apmjs.dev/compare", "https://apmjs.dev/tools/cooldown-config", "https://apmjs.dev/reviews"]);
+    expect(urls.slice(0, PAGES)).toEqual(["https://apmjs.dev/", "https://apmjs.dev/docs", "https://apmjs.dev/compare", "https://apmjs.dev/tools/cooldown-config", "https://apmjs.dev/tools/install-scripts-config", "https://apmjs.dev/reviews"]);
     expect(urls).toHaveLength(PAGES + POPULAR_PACKAGES.length);
     expect(urls).toContain("https://apmjs.dev/package/react");
   });
