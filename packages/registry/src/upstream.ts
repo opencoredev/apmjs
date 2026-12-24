@@ -1485,7 +1485,7 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
               const gone = packageOf(answer);
 
               if (gone.kind === "absent") probes.set(name, gone, answer.fetchedAt);
-              // status 0: npm never answered (a timeout, a network error, the caller stopping)
+              // status 0: npm never answered (a timeout, a network error)
               else logUnread(answer.kind === "status" ? { name, reason: "status", status: answer.status } : { name, reason: "refused" });
 
               return gone;
@@ -1513,6 +1513,7 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
               // a conditional read's 200 that is not a packument is npm failing a small read: marked as its other
               // failures are (re-check of 51fc813); a read refused for room, above, is not
               if (answer.conditional) caches.failures.set(name, true, t);
+              logUnread({ name, reason: "refused" });
 
               return { kind: "unknown" as const };
             }

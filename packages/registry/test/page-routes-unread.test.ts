@@ -32,7 +32,7 @@ const LISTED = {
   time: { "1.0.0": "2026-10-01T00:00:00Z" },
 };
 
-/** npm, standing in: `listed`; `limited`, refused with a 429; `down`, a 500; nothing else. */
+/** npm, standing in: `listed`; `limited`, refused with a 429; `down`, a 500; `odd`, a 200 whose description is null; nothing else. */
 function fakeNpm() {
   const server = Bun.serve({
     port: 0,
@@ -43,6 +43,8 @@ function fakeNpm() {
           return Response.json(LISTED);
         case "/limited":
           return new Response("slow down", { status: 429 });
+        case "/odd":
+          return Response.json({ ...LISTED, name: "odd", description: null });
         case "/down":
           return new Response("upstream trouble", { status: 500 });
         default:
@@ -84,7 +86,7 @@ async function get(path: string): Promise<{ status: number; retryAfter: string |
 const paths = (name: string) => [`packages/${name}`, `packages/${name}/versions/1.0.0`, `packages/${name}/events`, `score/${name}/1.0.0`];
 
 describe("the website's package reads when npm cannot be read", () => {
-  for (const name of ["limited", "down"]) {
+  for (const name of ["limited", "down", "odd"]) {
     for (const path of paths(name)) {
       test(`${path} is a 503 with Retry-After, not a missing package`, async () => {
         const r = await get(path);
@@ -102,7 +104,10 @@ describe("the website's package reads when npm cannot be read", () => {
 
     try {
       await get("packages/limited");
-      expect(warn.mock.calls.map(([line]) => String(line))).toContain(JSON.stringify({ level: "warn", event: "npm-unread", name: "limited", reason: "status", status: 429 }));
+      await get("packages/odd");
+      const lines = warn.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("npm-unread"));
+
+      expect(lines).toEqual([JSON.stringify({ level: "warn", event: "npm-unread", name: "limited", reason: "status", status: 429 }), JSON.stringify({ level: "warn", event: "npm-unread", name: "odd", reason: "refused" })]);
     } finally {
       warn.mockRestore();
     }
