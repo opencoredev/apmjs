@@ -18,7 +18,7 @@ import { degradedRoute, isInstallRead, unavailable } from "./degraded.ts";
 import { Seeding, type SeedInput } from "./seeding.ts";
 import { EdgeChecks, FIRST_PUBLISH_HOLD_MS, PublishFence, type AskInput, type AskOutcome } from "./edge-checks.ts";
 import { queueDownload } from "./fast-tarball.ts";
-import { HEALTH_PATH, healthResponse, QUEUE_PROBE_KEY, QueueProbe } from "./health.ts";
+import { HEALTH_PATH, healthResponse, lastDeliveredProbe, QUEUE_PROBE_KEY, QueueProbe } from "./health.ts";
 import { Clock } from "./clock.ts";
 import { RegistryConfig, type RegistrySettings } from "./config.ts";
 import { Store, type StoreFault } from "./db.ts";
@@ -294,7 +294,7 @@ function runServices(env: WorkerEnv, settings: RegistrySettings, clock: Layer.La
   const withScoring =
     settings.upstreamUrl === null
       ? Layer.provideMerge(Analysis.none, withFeed)
-      : Layer.provideMerge(Analysis.layer(analysisQueue), Layer.provideMerge(Upstream.layer(settings.upstreamUrl, env.APM_UPSTREAM_TTL_MS, background), withFeed));
+      : Layer.provideMerge(Analysis.layer(analysisQueue, () => deliveredThrough(env.BLOBS)), Layer.provideMerge(Upstream.layer(settings.upstreamUrl, env.APM_UPSTREAM_TTL_MS, background), withFeed));
 
   // one lease of the isolate's memory pool for the run (a request, a queue job, the sweep): every read of npm's
   // package metadata it makes takes from it, and a streamed answer keeps it until the last byte is sent
@@ -662,6 +662,17 @@ async function recordProbe(bucket: R2Bucket, sentAt: number): Promise<void> {
     await bucket.put(QUEUE_PROBE_KEY, JSON.stringify({ sentAt, receivedAt: Date.now() }), { httpMetadata: { contentType: "application/json" } });
   } catch (e) {
     logFailure("queue-probe", {}, String(e));
+  }
+}
+
+/** How far the analysis queue got, by the probes it delivered. A failed read is logged and reads as not known. */
+async function deliveredThrough(bucket: R2Bucket): Promise<number | null> {
+  try {
+    return await lastDeliveredProbe(bucket);
+  } catch (e) {
+    logFailure("queue-probe", {}, String(e));
+
+    return null;
   }
 }
 

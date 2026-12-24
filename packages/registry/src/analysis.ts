@@ -47,6 +47,12 @@ export type AnalysisJob = { readonly name: string; readonly version: string };
 export type AnalysisQueue = { readonly send: (job: AnalysisJob) => Promise<object | void> };
 
 /**
+ * When the newest message the queue is known to have delivered was sent (ms), or null when that is not known. The cron
+ * puts a probe on the queue every sweep (worker.ts), so a job queued after this may still be waiting its turn.
+ */
+export type QueueDeliveredThrough = () => Promise<number | null>;
+
+/**
  * What a queued job came to. "stored": scored (now or before), or stored as incomplete after MAX_FAILED_RUNS failed
  * runs. "unscorable": recorded as a version this scorer can never score, and why. "missing": the upstream does not
  * list the version, which is settled as unavailable. "retry": the upstream could not be asked, failed in a way that may
@@ -315,8 +321,8 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
     Analysis.of({ ensure: (_pkg, v) => Effect.succeed(v), enqueue: () => Effect.succeed(true), admitSeeds: () => Effect.succeed(0), enqueueBackground: () => Effect.succeed(0), runJob: () => Effect.succeed<JobOutcome>("missing"), recover: Effect.succeed(0) }),
   );
 
-  /** `queue`: the analysis queue's producer, or null for a registry with none. */
-  static layer(queue: AnalysisQueue | null): Layer.Layer<Analysis, never, Store | Upstream | Clock> {
+  /** `queue`: the analysis queue's producer, or null for a registry with none. `deliveredThrough`: how far the queue got, which only the sweep reads. */
+  static layer(queue: AnalysisQueue | null, deliveredThrough: QueueDeliveredThrough = async () => null): Layer.Layer<Analysis, never, Store | Upstream | Clock> {
     return Layer.effect(
       Analysis,
       Effect.gen(function* () {
@@ -682,7 +688,11 @@ export class Analysis extends Context.Service<Analysis, AnalysisApi>()("@apm/reg
             // the time a requeue may claim them again, so each is sent once more. Read first, and only read: each kind
             // has RECOVER_ACCEPTED_SHARE of the sweep, and what one leaves unused the other may take. Before this (review
             // of 89441a9, finding 6) unfinished runs were taken first, so 200 of them left no room for the others.
-            const waiting = yield* store.acceptedAnalyses({ before: now - REQUEUE_AFTER_MS, limit: RECOVER_PER_SWEEP });
+            // A job queued after the last message the queue delivered is most likely still on it: sent again, it only makes a
+            // queue that is behind longer (production, 24 Dec: 200 a sweep, more than the queue ran between two).
+            const delivered = yield* Effect.promise(deliveredThrough);
+            const before = Math.min(now - REQUEUE_AFTER_MS, delivered ?? Infinity);
+            const waiting = yield* store.acceptedAnalyses({ before, limit: RECOVER_PER_SWEEP });
             // runs that began and never ended: picking them marks them swept, so only as many as there is room for
             const runs = yield* store.unfinishedAnalyses({ before: now - RUN_WINDOW_MS, limit: RECOVER_PER_SWEEP - Math.min(waiting.length, RECOVER_ACCEPTED_SHARE), now });
             const accepted = waiting.slice(0, RECOVER_PER_SWEEP - runs.length);

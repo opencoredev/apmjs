@@ -143,6 +143,13 @@ function probeRecord(text: string): z.infer<typeof QueueProbeRecord> | null {
   }
 }
 
+/** When the newest probe the queue delivered was sent, or null when no readable record says. */
+export async function lastDeliveredProbe(bucket: BlocklistReader): Promise<number | null> {
+  const obj = await bucket.get(QUEUE_PROBE_KEY);
+
+  return obj === null ? null : (probeRecord(await new Response(obj.body).text())?.sentAt ?? null);
+}
+
 async function queue(bucket: BlocklistReader, bound: boolean, now: number): Promise<Health["checks"]["queue"]> {
   if (!bound) return { status: "unknown", ms: null, detail: "no queue is bound", lastConsumedAt: null };
   let lastConsumedAt: string | null = null;
