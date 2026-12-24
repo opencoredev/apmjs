@@ -280,6 +280,9 @@ const pageLookup = (name: string, lease: Lease, need: PageNeed) =>
     if (!upstream) return null;
     const probe = yield* pageProbe({ upstream, name, need, lease, first: { kind: "read", kept: row.kept, analyses: row.analyses, whole: row.whole } });
 
+    // npm could not be read: never "nobody has it", which the website shows as a missing package
+    if (probe.kind === "unknown") return "unknown" as const;
+
     return probe.kind === "found" ? { src: upstreamSource(probe.pkg), maintainers: probe.pkg.maintainers } : null;
   });
 
@@ -1416,7 +1419,7 @@ const PAGE_SHOWN_WEIGHT = 1024;
 /** The versions a package answer shows, newest first. */
 const PAGE_VERSIONS = 200;
 
-/** The package answer did not fit the request's lease: the same 503 as a packument that did not (upstreamRoute). */
+/** npm could not be read, or the answer did not fit the request's lease: the same 503 as the packument route's (upstreamRoute). */
 const pageRefused = (name: string): Response =>
   json({ error: `The upstream registry could not be read for ${name}. Try again shortly.` }, 503, { "retry-after": String(UPSTREAM_RETRY_AFTER_S) });
 
@@ -1431,6 +1434,8 @@ const packageResponse = (name: string) =>
     const at = yield* now;
     const lease = yield* RequestMemory;
     const found = yield* pageLookup(name, lease, { kind: "page" });
+
+    if (found === "unknown") return pageRefused(name);
 
     if (!found) return fail(404, "Not found");
     const { src, maintainers } = found;
@@ -1531,9 +1536,12 @@ const packageExists = (path: string) =>
 const versionResponse = (name: string, version: string) =>
   Effect.gen(function* () {
     const at = yield* now;
-    const src = (yield* pageLookup(name, yield* RequestMemory, { kind: "version", version }))?.src;
+    const found = yield* pageLookup(name, yield* RequestMemory, { kind: "version", version });
 
-    if (!src) return fail(404, "Not found");
+    if (found === "unknown") return pageRefused(name);
+
+    if (!found) return fail(404, "Not found");
+    const { src } = found;
     const v0 = src.versions.find((x) => x.version === version);
 
     if (!v0) return fail(404, `${name} has no version ${version}.`);
@@ -1831,7 +1839,9 @@ const eventsResponse = (name: string) =>
       const etag = yield* store.keptPackageEtag(name);
       const listed = yield* upstream.listingIfChanged(name, yield* RequestMemory, etag);
 
-      if (listed.kind !== "found" && listed.kind !== "not-modified") return fail(404, "Not found");
+      if (listed.kind === "unknown" || listed.kind === "over-budget") return pageRefused(name);
+
+      if (listed.kind === "absent") return fail(404, "Not found");
     }
 
     // an upstream version is never withheld; a local one's events keep who, when and which version (withheld.ts).
@@ -4423,9 +4433,12 @@ export const apmRoute = (req: Request, url: URL, caller: Caller) =>
       const sp = splitPath(`/${rest.slice("score/".length)}`);
 
       if (!sp) return fail(404, "Not found");
-      const src = (yield* pageLookup(sp.name, yield* RequestMemory, { kind: "history", spec: sp.rest[0] }))?.src;
+      const found = yield* pageLookup(sp.name, yield* RequestMemory, { kind: "history", spec: sp.rest[0] });
 
-      if (!src) return fail(404, "Not found");
+      if (found === "unknown") return pageRefused(sp.name);
+
+      if (!found) return fail(404, "Not found");
+      const { src } = found;
       const spec = sp.rest[0];
       const version = spec ? (tagTarget(src.distTags, spec) ?? spec) : tagTarget(src.distTags, "latest");
       const v = src.versions.find((x) => x.version === version);

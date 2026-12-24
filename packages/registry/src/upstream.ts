@@ -69,6 +69,11 @@ export type UpstreamPackage = {
   etag: string | null;
 };
 
+/** Why npm's packument for `name` could not be read: the answer built on it is a 503, and this says what caused it. */
+function logUnread(why: { name: string; reason: "status"; status: number } | { name: string; reason: "refused" | "over-budget" }): void {
+  console.warn(JSON.stringify({ level: "warn", event: "npm-unread", ...why }));
+}
+
 /** "unknown" means the upstream could not be asked; it is never treated as "absent". */
 export type Probe = { kind: "found"; pkg: UpstreamPackage } | { kind: "absent" } | { kind: "unknown" };
 
@@ -1380,8 +1385,8 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
             const flight = `${baseUrl} ${name}`;
             const coalesce = wholeSince !== null || ttlMs > 0;
             // install reads bound single-flight wait to SINGLE_FLIGHT_WAIT_MS (3 s) and answer excess waiters with
-            // retryable 503s; page/API reads turn `unknown` into 404 on events/versions, so they wait for a live leader
-            // up to NPM_READ_TIMEOUT_MS (10 s) rather than failing valid 3-8 s packument reads early
+            // retryable 503s; page/API reads wait for a live leader up to NPM_READ_TIMEOUT_MS (10 s) rather than failing
+            // valid 3-8 s packument reads early
             const waitLimit = wholeSince !== null ? SINGLE_FLIGHT_WAIT_MS : NPM_READ_TIMEOUT_MS;
             let waited = 0;
             let joined: Flight | null = null;
@@ -1458,12 +1463,21 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
             const { name, lease, etag, wholeSince, t, readNow, probes } = input;
 
             // nothing more fits: npm is not asked at all
-            if (lease.exhausted) return { kind: "over-budget" as const };
+            if (lease.exhausted) {
+              logUnread({ name, reason: "over-budget" });
+
+              return { kind: "over-budget" as const };
+            }
+
             const url = `${baseUrl}${encodeName(name)}`;
 
             const answer = yield* fetchPackument({ name, url, now: t, readNow, profile: TRIMMED, lease, etag, wholeSince }).pipe(Effect.orElseSucceed((): PackumentAnswer => ({ kind: "status", status: 0, fetchedAt: t })));
 
-            if (answer.kind === "over-budget") return answer;
+            if (answer.kind === "over-budget") {
+              logUnread({ name, reason: "over-budget" });
+
+              return answer;
+            }
 
             if (answer.kind === "not-modified") return { kind: "not-modified" as const };
 
@@ -1471,6 +1485,8 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
               const gone = packageOf(answer);
 
               if (gone.kind === "absent") probes.set(name, gone, answer.fetchedAt);
+              // status 0: npm never answered (a timeout, a network error, the caller stopping)
+              else logUnread(answer.kind === "status" ? { name, reason: "status", status: answer.status } : { name, reason: "refused" });
 
               return gone;
             }
@@ -1482,6 +1498,7 @@ export class Upstream extends Context.Service<Upstream, UpstreamApi>()("@apm/reg
             // converting it must fit before anything is built from it, a shared copy included
             if (!lease.take(held + moment)) {
               lease.give(read.weight);
+              logUnread({ name, reason: "over-budget" });
 
               return { kind: "over-budget" as const };
             }
