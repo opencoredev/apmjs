@@ -638,22 +638,23 @@ export const pageProbe = (input: { upstream: UpstreamApi; name: string; need: Pa
  * versions it left out (a package scored only in versions its summary does not keep) admit it is asked of the database,
  * which reads none of their analyses (Store.upstreamAdmitted).
  */
+const admittedKeys = (name: string, versions: readonly Omit<VersionRecord, "score">[]) =>
+  versions.map((v) => {
+    const d = digestOf(v);
+
+    return { package: name, version: v.version, digest: d ? digestLabel(d) : null };
+  });
+
 const admittedAll = (pkg: UpstreamPackage, read: ReadonlyMap<string, "whole" | "trimmed">) =>
   Effect.gen(function* () {
     const rest = pkg.versions.filter((v) => !read.has(v.version));
 
     if (admitted(pkg) || rest.length === 0) return admitted(pkg);
 
-    const keys = rest.map((v) => {
-      const d = digestOf(v);
-
-      return { package: pkg.name, version: v.version, digest: d ? digestLabel(d) : null };
-    });
-
-    return yield* (yield* Store).upstreamAdmitted({ keys, outcomes: keptWithoutScore(pkg.name) });
+    return yield* (yield* Store).upstreamAdmitted({ keys: admittedKeys(pkg.name, rest), outcomes: keptWithoutScore(pkg.name) });
   });
 
-/** Like pageProbe, without the scores (the review answer reads none): the kept summary, else Upstream.listing. */
+/** Like pageProbe, without the scores (review, file and readme answers read none): the kept summary, else Upstream.listing. */
 export const pageListing = (input: { upstream: UpstreamApi; name: string; need: PageNeed; lease: Lease; first: PageFirst }): Effect.Effect<UpstreamListing, StoreError, Store | Clock> =>
   Effect.gen(function* () {
     const { name, lease } = input;
@@ -668,14 +669,18 @@ export const pageListing = (input: { upstream: UpstreamApi; name: string; need: 
     return listed;
   });
 
-/** After a read went to npm because a kept row could not answer: the row is replaced with what npm sent, or dropped. */
+/** After a read went to npm because a kept row could not answer: replace/drop an existing row, or admit an already-scored package. */
 const afterListing = (name: string, listed: UpstreamListing, hadRow: boolean) =>
   Effect.gen(function* () {
-    if (!hadRow) return;
+    if (listed.kind === "found") {
+      if (hadRow) return yield* refreshFrom(listed.pkg);
 
-    if (listed.kind === "found") yield* refreshFrom(listed.pkg);
+      const admit = yield* (yield* Store).upstreamAdmitted({ keys: admittedKeys(name, listed.pkg.versions), outcomes: keptWithoutScore(name) });
 
-    if (listed.kind === "absent") yield* (yield* Store).dropKeptPackages({ kind: "name", name });
+      return yield* keepAnalyzed(listed.pkg, admit, yield* (yield* Clock).now);
+    }
+
+    if (hadRow && listed.kind === "absent") yield* (yield* Store).dropKeptPackages({ kind: "name", name });
   });
 
 /**
