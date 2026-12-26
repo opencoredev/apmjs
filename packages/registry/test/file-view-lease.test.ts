@@ -62,9 +62,14 @@ const PACKAGES = {
   escaped: { files: files("escaped", many("\u0001")), path: "index.js" },
   // inert: a 1 MiB text file of U+0001, six times as long as JSON
   control: { files: files("control", [["notes.txt", new Uint8Array(1024 * 1024).fill(1)]]), path: "notes.txt" },
+  // two files npm's readme rule matches, the one it does not pick first, and one in a folder, which it never picks
+  readmes: { files: files("readmes", [["README", enc.encode("plain\n")], ["docs/README.md", enc.encode("# Docs\n")], ["README.md", enc.encode("# Picked\n")]]), path: "README.md" },
 } satisfies Record<string, { files: [string, Uint8Array][]; path: string }>;
 
 const BYTES = new Map<string, Uint8Array>();
+
+/** How many times each package's tarball was asked for. */
+const ASKED = new Map<string, number>();
 let db: Awaited<ReturnType<typeof freshDatabase>>;
 let npm: ReturnType<typeof Bun.serve>;
 
@@ -82,7 +87,12 @@ beforeAll(async () => {
 
       if (!bytes) return Response.json({ error: "Not found" }, { status: 404 });
 
-      if (tar) return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+      if (tar) {
+        ASKED.set(name, (ASKED.get(name) ?? 0) + 1);
+
+        return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+      }
+
       const dist = { tarball: `${npm.url.href}${name}/-/${name}-1.0.0.tgz`, integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}` };
 
       return Response.json({ name, "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { name, version: "1.0.0", dist } }, time: { "1.0.0": "2026-10-01T00:00:00Z" } });
@@ -95,8 +105,8 @@ afterAll(async () => {
   await db.drop();
 });
 
-/** Asks the file view for `name`'s file, with the cached writes it made and what the request's lease held at each. */
-async function view(name: keyof typeof PACKAGES, limit = 512 * 1024 * 1024) {
+/** Asks the file view (or the readme route) for `name`'s file, with the cached writes it made and what the request's lease held at each. */
+async function view(name: keyof typeof PACKAGES, limit = 512 * 1024 * 1024, route: "file" | "readme" = "file") {
   const bytes = BYTES.get(name) ?? new Uint8Array();
 
   expect(bytes.length).toBeGreaterThan(MAX_UPSTREAM_TARBALL_BYTES);
@@ -117,7 +127,7 @@ async function view(name: keyof typeof PACKAGES, limit = 512 * 1024 * 1024) {
 
     const base = Layer.mergeAll(Store.postgres(db.url), Clock.fixed({ now: NOW, wallNow: NOW }), blobs, Layer.succeed(RequestMemory, lease));
     const layers = Layer.provideMerge(Upstream.layer(npm.url.href, 1, null), base);
-    const req = new Request(`http://registry.test/-/apm/v1/file/${name}/1.0.0?path=${encodeURIComponent(PACKAGES[name].path)}`);
+    const req = new Request(`http://registry.test/-/apm/v1/${route}/${name}/1.0.0${route === "file" ? `?path=${encodeURIComponent(PACKAGES[name].path)}` : ""}`);
 
   try {
     const res = await Effect.runPromise(Effect.flatMap(fileRoute(req, new URL(req.url)), (r) => Effect.promise(async () => (r ? { status: r.status, text: await r.text() } : null))).pipe(Effect.provide(layers), Effect.scoped));
@@ -177,5 +187,25 @@ describe("what serializing the index and a file body charges, before either is b
 
     expect(res?.status, res?.text.slice(0, 200)).toBe(503);
     expect(body).toBeUndefined();
+  }, 120_000);
+});
+
+describe("the readme of a tarball too large to hold", () => {
+  test("is read in as many downloads as a named file is", async () => {
+    // @openai/codex's platform packages (450 MB unpacked, 2026-12-26): the readme route streamed the tarball once for
+    // its paths and again for the readme, and the website gave up on the answer at 20 s
+    const asked = async (route: "file" | "readme") => {
+      ASKED.delete("readmes");
+      const { res } = await view("readmes", undefined, route);
+
+      expect(res?.status, res?.text.slice(0, 200)).toBe(200);
+      expect(JSON.parse(res?.text ?? "null")).toMatchObject({ path: "README.md", kind: "text", text: "# Picked\n" });
+
+      return ASKED.get("readmes");
+    };
+
+    // one refused on its declared length, before its body is read, and one streamed
+    expect(await asked("file")).toBe(2);
+    expect(await asked("readme")).toBe(2);
   }, 120_000);
 });
