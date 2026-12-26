@@ -67,6 +67,7 @@ const PACKAGES = {
 } satisfies Record<string, { files: [string, Uint8Array][]; path: string }>;
 
 const BYTES = new Map<string, Uint8Array>();
+
 /** How many times each package's tarball was asked for. */
 const ASKED = new Map<string, number>();
 let db: Awaited<ReturnType<typeof freshDatabase>>;

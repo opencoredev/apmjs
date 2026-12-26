@@ -463,26 +463,37 @@ async function analyzeOrFail({ pkg, v, digest, open, plan, memory, limits = READ
   return { kind: "scored", analysis, spent: meter.exhausted !== null };
 }
 
-/** The most of one file a read for the file view holds from a tarball too large to hold whole. */
+/** The most a read for the file view holds from a tarball too large to hold whole: of one file, and of all it wants. */
 export const MAX_STREAMED_FILE_BYTES = 8 * MiB;
 
+/** Which of a tarball's files a read for the file view needs the bytes of. */
+export type Want = (entry: { readonly path: string; readonly size: number }) => boolean;
+
 /**
- * What a verified streamed read for the file view came to: the entries (only `want` held, when it is within
+ * What a verified streamed read for the file view came to: the entries (only those `want` names held, within
  * MAX_STREAMED_FILE_BYTES), or the status and words the route answers with.
  */
 export type VerifiedRead = { kind: "read"; tarball: StreamedTarball } | { kind: "failed"; status: 404 | 422 | 502; reason: string };
 
 /**
- * One streamed read of a version's tarball that holds only the file at `want`, for the file view: every byte hashed
+ * One streamed read of a version's tarball that holds only the files `want` names, for the file view: every byte hashed
  * against the sha512 dist.integrity before anything is used, the same pass a streamed analysis makes. Never throws.
  */
-export async function readOneFile(args: { open: () => Promise<OpenedTarball>; digest: Digest; want: string | null; memory: StreamMemory; limits?: ReadLimits }): Promise<VerifiedRead> {
+export async function readOneFile(args: { open: () => Promise<OpenedTarball>; digest: Digest; want: Want; memory: StreamMemory; limits?: ReadLimits }): Promise<VerifiedRead> {
   const limits = args.limits ?? READ;
 
   if (args.digest.algo !== "sha512") return { kind: "failed", status: 422, reason: "this version has no sha512 integrity, which apm needs to read a tarball this large" };
 
   try {
-    const hold: HoldRule = ({ path, size }) => (path === args.want && size <= MAX_STREAMED_FILE_BYTES ? "hold" : "head");
+    let allowance = MAX_STREAMED_FILE_BYTES;
+
+    const hold: HoldRule = (entry) => {
+      if (!args.want(entry) || entry.size > allowance) return "head";
+      allowance -= entry.size;
+
+      return "hold";
+    };
+
     const pass = await readPass({ open: args.open, digest: args.digest, hold, meter: new Meter(limits.streamWork), memory: args.memory, limits });
 
     switch (pass.kind) {

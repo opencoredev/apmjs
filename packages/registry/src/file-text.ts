@@ -77,9 +77,12 @@ export function sliceLines(input: { data: Uint8Array; from: number; to: number; 
 /** npm's test for a markdown-like extension: ".md", ".markdown", ".mdown" and the other runs of those letters. */
 const MARKDOWN_EXT = /\.m?a?r?k?d?o?w?n?$/i;
 
+/** Whether npm may pick the file at `path` as the README: README or README.* (any case) at the package root. */
+export const isReadmePath = (path: string): boolean => !path.includes("/") && /^readme(\..*)?$/i.test(path);
+
 /** The README npm would pick from a tarball's paths, or null when it has none. */
 export function pickReadme(paths: readonly string[]): string | null {
-  const candidates = [...new Set(paths)].filter((p) => !p.includes("/") && /^readme(\..*)?$/i.test(p)).sort();
+  const candidates = [...new Set(paths)].filter(isReadmePath).sort();
   let plain: string | null = null;
 
   for (const p of candidates) {

@@ -24,11 +24,11 @@ import { refuse, type BlobError } from "./errors.ts";
 import { DeadlinePassed } from "./deadline.ts";
 import { sha256Hex, sha512 } from "./hash.ts";
 import { json } from "./http.ts";
-import { countLines, ExcerptLine, isUtf8, pickReadme, sliceLines } from "./file-text.ts";
+import { countLines, ExcerptLine, isReadmePath, isUtf8, pickReadme, sliceLines } from "./file-text.ts";
 import { splitPath, versionOf } from "./server.ts";
 import { digestLabel, digestOf, Upstream, type UpstreamPackage } from "./upstream.ts";
 import { isWithheld } from "./withheld.ts";
-import { MAX_STREAMED_FILE_BYTES, readOneFile } from "./streamed-analysis.ts";
+import { MAX_STREAMED_FILE_BYTES, readOneFile, type Want } from "./streamed-analysis.ts";
 import { escapedLength } from "./walk-catalog.ts";
 
 /** The largest file the view returns. Larger files are reported with their size, not sent. */
@@ -136,8 +136,11 @@ const findVersion = (name: string, version: string) =>
 /** A version's entries: whole for a tarball held whole; for one read as a stream, only `want` held (`notHeld` the rest). */
 type Entries = { files: TarEntry[]; notHeld: ReadonlySet<TarEntry> };
 
+/** Wants the one file at `path`. */
+const named = (path: string): Want => (entry) => entry.path === path;
+
 /** An upstream tarball too large to hold, read as a stream that holds only `want`, verified against its sha512. */
-const streamedEntries = (found: Extract<Found, { kind: "upstream" }>, want: string | null) =>
+const streamedEntries = (found: Extract<Found, { kind: "upstream" }>, want: Want) =>
   Effect.gen(function* () {
     const digest = digestOf(found.v);
 
@@ -157,8 +160,8 @@ const streamedEntries = (found: Extract<Found, { kind: "upstream" }>, want: stri
     return { files: read.tarball.files, notHeld: read.tarball.notHeld } satisfies Entries;
   });
 
-/** The version's tarball, checked against its checksum, parsed into entries; `want` is the one file the caller reads. */
-const entriesOf = (found: Found, want: string | null) =>
+/** The version's tarball, checked against its checksum, parsed into entries; `want` names what the caller reads. */
+const entriesOf = (found: Found, want: Want) =>
   Effect.gen(function* () {
     let bytes: Uint8Array;
 
@@ -211,7 +214,7 @@ type Opened = {
    * The parsed entries with `want` held; inflates the tarball on first use (the index may have come from the cache).
    * A tarball held whole is read once per request; one read as a stream once per file asked for.
    */
-  entries: (want: string | null) => ReturnType<typeof entriesOf>;
+  entries: (want: Want) => ReturnType<typeof entriesOf>;
 };
 
 /**
@@ -306,8 +309,8 @@ function bodyBytes(data: Uint8Array): number {
 }
 
 /** Refuses a revoked version, checks it has a checksum, and reads (or builds and caches) its index of paths. */
-/** `want`: the one file the request reads, so a tarball read as a stream holds it while it builds the index. */
-const open = (input: { found: Found; name: string; want?: string | null }) =>
+/** `want`: what the request reads, so a tarball read as a stream holds it while it builds the index. */
+const open = (input: { found: Found; name: string; want: Want }) =>
   Effect.gen(function* () {
     const { found, name } = input;
     const v = found.v;
@@ -319,10 +322,10 @@ const open = (input: { found: Found; name: string; want?: string | null }) =>
     const label = digestLabel(digest);
     let inflated: Entries | null = null;
 
-    const entries = (want: string | null) =>
+    const entries = (want: Want) =>
       Effect.gen(function* () {
-        // a whole read serves every path; a streamed one only the path it held
-        if (inflated !== null && (inflated.notHeld.size === 0 || inflated.files.some((f) => f.path === want && !inflated?.notHeld.has(f)))) return inflated;
+        // a whole read serves every path; a streamed one only what it held
+        if (inflated !== null && (inflated.notHeld.size === 0 || inflated.files.some((f) => want(f) && !inflated?.notHeld.has(f)))) return inflated;
         inflated = yield* entriesOf(found, want);
 
         return inflated;
@@ -331,7 +334,7 @@ const open = (input: { found: Found; name: string; want?: string | null }) =>
     let index = yield* readCached(indexKey(label), FileIndex);
 
     if (!index) {
-      const read = yield* entries(input.want ?? null);
+      const read = yield* entries(input.want);
 
       // the index and its JSON, charged before they are built
       yield* charged(indexBytes(read.files.map((e) => e.path)), "file index");
@@ -359,7 +362,7 @@ const entryAt = (input: { opened: Opened; name: string; version: string; path: s
 /** The inflated bytes of the entry named `path` (already known to be in the index exactly once). */
 const bytesAt = (input: { opened: Opened; name: string; version: string; path: string }) =>
   Effect.gen(function* () {
-    const read = yield* input.opened.entries(input.path);
+    const read = yield* input.opened.entries(named(input.path));
     const entry = read.files.find((e) => e.path === input.path);
 
     if (!entry) return yield* Effect.fail(refuse(404, `${input.name}@${input.version} has no file ${input.path}.`));
@@ -393,7 +396,7 @@ const wholeFile = (input: { opened: Opened; name: string; version: string; path:
 
 const answerFor = (input: { found: Found; name: string; path: string }) =>
   Effect.gen(function* () {
-    const opened = yield* open({ ...input, want: input.path });
+    const opened = yield* open({ ...input, want: named(input.path) });
 
     return yield* wholeFile({ opened, name: input.name, version: input.found.v.version, path: input.path });
   });
@@ -438,7 +441,7 @@ const excerptFor = (input: { found: Found; name: string; path: string; line: num
   Effect.gen(function* () {
     const { name, path, line, context } = input;
     const version = input.found.v.version;
-    const opened = yield* open({ ...input, want: input.path });
+    const opened = yield* open({ ...input, want: named(input.path) });
     const hit = yield* entryAt({ opened, name, version, path });
     const head = { name, version, path, size: hit.size };
     let count: LineCount | null = yield* readCached(countKey(opened.label, path), LineCount);
@@ -482,7 +485,9 @@ const excerptFor = (input: { found: Found; name: string; path: string; line: num
 
 const readmeFor = (input: { found: Found; name: string }) =>
   Effect.gen(function* () {
-    const opened = yield* open(input);
+    // the pick needs every path, so the read that lists them holds each file it may come to: a second download of a
+    // large tarball (450 MB unpacked, @openai/codex) took the answer past the website's FILE_TIMEOUT_MS
+    const opened = yield* open({ ...input, want: ({ path, size }) => isReadmePath(path) && size <= MAX_FILE_VIEW_BYTES });
     const version = input.found.v.version;
     const path = pickReadme(opened.index.entries.map((e) => e.path));
 
